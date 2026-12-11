@@ -1,0 +1,15 @@
+{
+  "deepseek": {"name":"DeepSeek","base":"https://api.deepseek.com/v1","models":"https://api.deepseek.com/models","responses":"https://api.deepseek.com","protocol":"openai-chat-completions"},
+  "openai": {"name":"OpenAI","base":"https://api.openai.com/v1","responses":"https://api.openai.com/v1","protocol":"openai-responses"},
+  "anthropic": {"name":"Anthropic（Claude）","base":"https://api.anthropic.com/v1","protocol":"anthropic-messages"},
+  "gemini": {"name":"Google Gemini","base":"https://generativelanguage.googleapis.com/v1beta/openai","models":"https://generativelanguage.googleapis.com/v1beta/models","protocol":"openai-chat-completions"},
+  "qwen": {"name":"阿里云百炼（北京）","base":"https://dashscope.aliyuncs.com/compatible-mode/v1","models":"https://dashscope.aliyuncs.com/api/v1/models","responses":"https://dashscope.aliyuncs.com/compatible-mode/v1","protocol":"openai-chat-completions"},
+  "zhipu": {"name":"智谱（GLM）","base":"https://open.bigmodel.cn/api/paas/v4","protocol":"openai-chat-completions"},
+  "moonshot": {"name":"月之暗面（Kimi，中国站）","base":"https://api.moonshot.cn/v1","protocol":"openai-chat-completions"},
+  "siliconflow": {"name":"硅基流动（中国站）","base":"https://api.siliconflow.cn/v1","models":"https://api.siliconflow.cn/v1/models?type=text&sub_type=chat","protocol":"openai-chat-completions"},
+  "xai": {"name":"xAI（Grok）","base":"https://api.x.ai/v1","responses":"https://api.x.ai/v1","protocol":"openai-responses"},
+  "mistral": {"name":"Mistral AI","base":"https://api.mistral.ai/v1","responses":"https://api.mistral.ai/v1","protocol":"openai-chat-completions"},
+  "groq": {"name":"Groq","base":"https://api.groq.com/openai/v1","protocol":"openai-chat-completions"},
+  "openrouter": {"name":"OpenRouter","base":"https://openrouter.ai/api/v1","models":"https://openrouter.ai/api/v1/models/user?supported_parameters=tools","responses":"https://openrouter.ai/api/v1","protocol":"openai-chat-completions"},
+  "custom": {"name":"自定义 API 服务","protocol":"openai-chat-completions"}
+}

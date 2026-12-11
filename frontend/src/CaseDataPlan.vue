@@ -1,0 +1,60 @@
+<script setup lang="ts">
+import { Plus, X } from "lucide-vue-next";
+import { terminalNames } from "./catalog";
+import { dataPlanModes, type DataRequirement } from "./casework";
+
+defineProps<{ readonly?: boolean }>();
+const plan = defineModel<DataRequirement[] | undefined>();
+
+function add() {
+  plan.value = [...(plan.value ?? []), {
+    key: "", mode: "select", condition: "", prepare: "", locate: "", check_fields: [], cleanup: "",
+  }];
+}
+
+function setFields(item: DataRequirement, event: Event) {
+  item.check_fields = [...new Set((event.target as HTMLInputElement).value.split(/[,，、]/).map(v => v.trim()).filter(Boolean))];
+}
+</script>
+
+<template>
+  <fieldset class="input-group">
+    <legend>测试数据方案</legend>
+    <p v-if="!plan?.length" class="muted">{{ plan ? "此用例无需业务数据。" : "既有用例尚未登记数据方案。" }}</p>
+    <fieldset v-for="(item, i) in plan" :key="i" class="input-group">
+      <legend>{{ item.key || '测试数据' }}</legend>
+      <div class="form-grid">
+        <label class="field">数据键<input v-model.trim="item.key" :readonly="readonly" required maxlength="64" pattern="[A-Za-z][A-Za-z0-9_\-]*" placeholder="例如 course" /></label>
+        <label class="field">准备方式<select v-model="item.mode" :disabled="readonly"><option v-for="(name, mode) in dataPlanModes" :key="mode" :value="mode">{{ name }}</option></select></label>
+      </div>
+      <label class="field">数据条件<textarea v-model.trim="item.condition" :readonly="readonly" required maxlength="1000" /></label>
+      <label class="field">准备步骤<textarea v-model.trim="item.prepare" :readonly="readonly" required maxlength="1000" /></label>
+      <label v-if="item.mode === 'select_or_create'" class="field">找不到样本时的创建步骤
+        <textarea v-model.trim="item.fallback_create" :readonly="readonly" required maxlength="4000"
+          placeholder="填写可用的测试角色、业务入口、输入和创建步骤" />
+      </label>
+      <label class="field">定位方法<textarea v-model.trim="item.locate" :readonly="readonly" required maxlength="1000" /></label>
+      <label class="field">核对字段<input :value="item.check_fields.join('、')" :readonly="readonly" required placeholder="例如 课程名称、授课形式、发布状态" @change="setFields(item, $event)" /></label>
+      <label class="field">清理或恢复<textarea v-model.trim="item.cleanup" :readonly="readonly" required maxlength="1000" /></label>
+      <div class="data-terminals" role="group" aria-label="适用终端">
+        <small>指定终端（默认使用本轮第一个环境）</small>
+        <label v-for="(label, key) in terminalNames" :key="key">
+          <input type="checkbox" :checked="item.terminals?.includes(key)" :disabled="readonly"
+            @change="item.terminals = ($event.target as HTMLInputElement).checked ? [...(item.terminals ?? []), key] : item.terminals?.filter(v => v !== key)" /> {{ label }}
+        </label>
+      </div>
+      <button v-if="!readonly" type="button" class="text-btn danger" @click="plan = plan?.filter((_, n) => n !== i)"><X :size="14" />移除数据方案</button>
+    </fieldset>
+    <div v-if="!readonly" class="data-terminals">
+      <button type="button" class="btn small" :disabled="(plan?.length ?? 0) >= 20" @click="add"><Plus :size="15" />添加数据方案</button>
+      <button v-if="!plan" type="button" class="text-btn" @click="plan = []">标记无需业务数据</button>
+    </div>
+  </fieldset>
+</template>
+
+<style scoped>
+.data-terminals { display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; }
+.data-terminals small { flex-basis:100%; }
+.data-terminals label { display:inline-flex; align-items:center; gap:4px; }
+.data-terminals input { width:auto; min-height:0; }
+</style>

@@ -1,0 +1,368 @@
+import json
+from uuid import uuid4
+
+import pytest
+
+from backend import casework, quality, regression
+from backend.runner import Runner
+from coverage_fixture import product_scope, record_preflight, record_resolved_review, run_with_preflight_pause
+from test_casework import HEADERS, fields, login
+
+
+def seed(store, smoke=True, *, portable=False, **overrides):
+    project = store.save_entry("projects",dict(name="隔离回归",enabled=True,description=""))
+    config = product_scope(store,project,"https://fixture.example.test")
+    source = store.create(str(uuid4()), fields(project) | config | overrides)
+    tid = source["id"]
+    _, lease = store.claim()
+    rows = [dict(用例编号=code,用例标题="查看"+code,操作步骤=["查看"],预期结果=["可见"],实际结果="原记录",
+                 备注="手动执行" if code=="M" else "【冒烟】" if smoke and code.startswith("S") else "")
+            for code in ("S1","S2","R","M")]
+    if portable:
+        from test_portable_data import requirement
+        for case in rows:
+            case["测试数据方案"] = [requirement()] if case["用例编号"] != "M" else []
+    store.finish(tid,lease,"passed",{"note":"原结果"},{},pack={"cases":rows})
+    record_resolved_review(store,tid)
+    with quality.transaction(store,True) as db:
+        quality.record_reviewed_cases(db,tid,rows)
+    record_preflight(store,tid)
+    option = store.execution_options(tid)["regression"]
+    assert option.get("total")==4,option
+    body = dict(requestId=str(uuid4()),revision=option["revision"],version="V2",agentId=source["agentId"],
+                environmentIds=config["environmentIds"],confirmed=True,withoutSmoke=not smoke)
+    return tid,body
+
+
+def fake_runner(store, failure=False, interrupt=False, missing_data=None):
+    runner = Runner(store)
+    fake = store.directory / "regression-fixture"
+    fake.write_text('''#!/usr/bin/env python3
+import json,sys
+from pathlib import Path
+prompt=sys.stdin.read()
+assert 'coverage_contract' not in prompt and 'product-history' not in prompt
+j=json.loads(Path("submission.json").read_text())
+assert j["phase"]=="execution"
+if j.get("sourceTicketId"):
+    assert not Path("inputs/submission-scope.md").exists()
+project="qa-"+str(j["id"])
+scope=json.loads(Path("qa-test-data.json").read_text())
+if "执行「测试数据准备」阶段" in prompt:
+    preparation=json.loads(Path("qa-data-preparation.json").read_text())
+    batch=Path(preparation["batch"])
+    codes=list(preparation["cases"])
+    with (Path.cwd().parent.parent/"seen").open("a") as file:
+        print("prepare",batch.name.rsplit("-",1)[-1],",".join(codes),file=file)
+    register=batch/"test_data_register.json"
+    data=json.loads(register.read_text())
+    for code in codes:
+        env=scope["environments"][0]["id"]
+        if code==MISSING:
+            data["bindings"].append(dict(case_id=code,key="course",environment_id=env,status="blocked",reason="需专用录播样本"))
+            continue
+        ident=batch.name+"-"+str(env)+"-"+code
+        details=dict(case_id=code,key="course",environment_id=env,record_id=ident,business_key=ident,
+                     observed={"授课形式":"录播","发布状态":"未发布"})
+        proof=code+"-data.json"
+        (batch/proof).write_text(json.dumps(details|dict(target_key=scope["target_key"],source="课程详情",checked_at="2026-12-07T15:00:00+08:00")))
+        data["bindings"].append(details|dict(status="ready",method="created",owned_by_run=True,evidence=[proof]))
+    register.write_text(json.dumps(data))
+    sys.exit(0)
+stage=j["regressionStage"]
+batch=Path("reports")/project/(project+"-"+stage)
+selected=json.loads(Path("selected-cases.json").read_text())
+with (Path.cwd().parent.parent/"seen").open("a") as file:
+    print(stage,",".join(r["用例编号"] for r in selected),file=file)
+path=batch/"execution_result.json"
+doc=json.loads(path.read_text())
+register=batch/"test_data_register.json"
+data=json.loads(register.read_text()) if register.exists() else dict(schema_version=2,project_id=project,run_id=batch.name,target_key=scope["target_key"],bindings=[])
+if INTERRUPT and stage=="regression" and not j.get("continuation"):
+    sys.exit(2)
+for r in selected:
+    code=r["用例编号"]
+    assert "实际结果" not in r and code!="M"
+    fail=FAILURE and code=="S2" and not j.get("continuation")
+    (batch/(code+".txt")).write_text("实际观测")
+    doc["cases"].append(dict(case_id=code,status="未通过" if fail else "已通过",actual_result="观测",expected_result="可见",evidence=[code+".txt"]))
+    if r.get("测试数据方案"):
+        bindings=[b for b in data["bindings"] if b["case_id"]==code and b["status"]=="ready"]
+        assert len(bindings)==1
+        doc["cases"][-1]["data_refs"]=[{key:bindings[0][key] for key in ("key","environment_id","record_id")}]
+if data["bindings"]:
+    register.write_text(json.dumps(data))
+if j["kind"] == "api":
+    import xml.etree.ElementTree as xml
+    suite=xml.Element("testsuite")
+    for row in doc["cases"]:
+        if row["case_id"] in [r["用例编号"] for r in selected]:
+            node="test_"+row["case_id"]
+            row["pytest_nodeid"]="tests/test_api.py::"+node
+            xml.SubElement(suite,"testcase",classname="tests.test_api",name=node)
+    xml.ElementTree(suite).write(batch/"junit.xml")
+path.write_text(json.dumps(doc))
+(Path("projects")/project/"artifacts/test_cases.xlsx").write_bytes(b"fixture")
+'''.replace("FAILURE",repr(failure)).replace("INTERRUPT",repr(interrupt)).replace("MISSING",repr(missing_data)))
+    fake.chmod(0o700)
+    runner.binary = str(fake)
+    return runner
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("smoke,fail",[(True,False),(False,False),(True,True)])
+async def test_direct_flow(platform,smoke,fail):
+    client,store=platform
+    await login(client)
+    tid,body=seed(store,smoke)
+    url=f"/api/tickets/{tid}"
+    opts=(await client.get(url+"/execution-options")).json()["regression"]
+    assert opts["manual"]==1 and opts["smoke"]==(2 if smoke else 0)
+    response=await client.post(url+"/regressions",json=body,headers=HEADERS)
+    assert response.status_code==201,response.text
+    child=response.json()["ticket"]["id"]
+    assert (await client.post(url+"/regressions",json=body,headers=HEADERS)).json()["ticket"]["id"]==child
+    assert (await client.get(url)).json()["relatedRegressions"][0]["id"]==child
+    assert (await client.post(url+"/regressions",json=body|{"version":"V3"},headers=HEADERS)).status_code==409
+    job,lease=store.claim()
+    assert job["id"]==child and job["businessReady"] and job["sourceTicketId"]==tid
+    runner=fake_runner(store,fail)
+    await runner.execute(job,lease)
+    detail=f"/api/tickets/{child}"
+    data=(await client.get(detail)).json()
+    if fail:
+        assert data["status"]=="failed",data["result"]
+        assert data["result"]["counts"]["failed"] == 1 and "html" in data["result"]["files"]
+        retry=store.execution_options(child)["smokeRetry"]
+        assert retry["kept"]==1
+        store.retry(child,str(uuid4()),"retry-smoke",retry["target"])
+        await runner.execute(*store.claim())
+        data=(await client.get(detail)).json()
+    assert data["status"]=="passed",data["result"]
+    assert data["result"]["counts"]["passed"]==3
+    reports = [r for r in (await client.get(detail + "/reports")).json() if "html" in r["files"]]
+    assert reports and "完整回归" in reports[0]["label"]
+    if smoke:
+        assert any("冒烟" in r["label"] for r in reports)
+    assert (await client.get(detail + f"/reports/{reports[0]['ref']}/report.html")).status_code == 200
+    assert (store.directory/"seen").read_text().splitlines()==(
+        (["smoke S1,S2"]+(["smoke S2"] if fail else [])+["regression R"]) if smoke else ["regression S1,S2,R"])
+    assert (await client.get(url)).json()["result"]["note"]=="原结果"
+    assert len(casework.dossier(store,child)["cases"])==4
+
+
+@pytest.mark.anyio
+async def test_configuration_and_snapshot(platform):
+    _,store=platform
+    tid,body=seed(store,False)
+    for changes in ({"confirmed":False},{"withoutSmoke":False},{"databaseIds":[888]},
+                    {"revision":"0"*64},{"environmentIds":[888]}):
+        with pytest.raises(ValueError):
+            regression.create(store,tid,regression.Request(**(body|changes)),"test")
+    child=regression.create(store,tid,regression.Request(**body),"test")
+    with quality.transaction(store,True) as db:
+        db.execute("DELETE FROM qa_approvals WHERE ticket=?",(tid,))
+        assert "reason" in regression.options(db,store.vault,tid)
+        assert len(regression.frozen(db,child)[0])==4
+        db.execute("UPDATE environments SET entry='https://changed.example.test'")
+    await fake_runner(store).execute(*store.claim())
+    assert store.all()[0]["status"]=="blocked"
+    assert not (store.directory/"seen").exists()
+    choice = store.execution_options(child["id"])
+    assert not choice["canResume"] and "重新确认" in choice["reason"]
+
+
+@pytest.mark.anyio
+async def test_portable_cases_use_current_environment_and_carry_verified_smoke(platform):
+    from backend import preflight
+    _, store = platform
+    tid, body = seed(store, portable=True)
+    options = store.execution_options(tid)["regression"]
+    original_env, = body["environmentIds"]
+    environment = store.save_entry("environments", dict(name="隔离回归环境", productId=options["productId"],
+        terminal="web", enabled=True, environment="验证", entry="https://next.example.test", device=""))
+    body.update(environmentIds=[environment["id"]], revision=store.execution_options(tid)["regression"]["revision"])
+    with quality.transaction(store, True) as db:
+        _, key = preflight.context(db, options["projectId"], options["productId"], body["environmentIds"], body["agentId"])
+        db.execute("INSERT INTO qa_preflight VALUES(?,?,?)", (key, quality.stamp(), "[]"))
+    child = regression.create(store, tid, regression.Request(**body), "test")["id"]
+    await fake_runner(store).execute(*store.claim())
+    latest = store.all()[0]
+    assert latest["status"] == "passed", latest["result"]
+    assert (store.directory/"seen").read_text().splitlines() == [
+        "prepare smoke S1,S2", "smoke S1,S2", "prepare regression R", "regression R",
+    ]
+    assert latest["result"]["counts"]["passed"] == 3
+    bindings = [case["outcome"]["data_bindings"][0] for case in casework.dossier(store, child)["cases"] if case["outcome"]]
+    assert len(bindings) == 3 and {b["environment_id"] for b in bindings} == {environment["id"]} != {original_env}
+    assert len([b for b in bindings if "-smoke-" in b["record_id"]]) == 2
+
+
+@pytest.mark.anyio
+async def test_smoke_with_missing_sample_runs_ready_cases_and_notifies_submitter(platform):
+    client, store = platform
+    await login(client)
+    tid, body = seed(store, portable=True)
+    child = regression.create(store, tid, regression.Request(**body), "test")["id"]
+    member = {"username": "data-owner", "password": "fixture-password"}
+    account = await client.post("/api/submitters", headers=HEADERS, json=member | {"displayName": "补数提测人"})
+    account.raise_for_status()
+    url = f"/api/tickets/{child}"
+    (await client.put(url + "/submitter", headers=HEADERS, json={"accountId": account.json()["id"]})).raise_for_status()
+    await fake_runner(store, missing_data="S2").execute(*store.claim())
+    ticket = (await client.get(url)).json()
+    assert ticket["status"] == "blocked", ticket["result"]
+    assert ticket["result"]["counts"]["passed"] == 1
+    assert ticket["result"]["counts"]["blocked"] == 1
+    assert "html" not in ticket["result"]["files"]
+    assert not list((store.directory / "runs").glob("**/report.html"))
+    summary = (await client.get(url + "/reports/overall/summary.json")).json()
+    assert not summary["reportReady"] and not summary["files"]
+    assert (await client.get(url + "/reports/overall/report.html")).status_code == 404
+    assert ticket["dataPreparation"] == {"preparing": 0, "ready": 1, "blocked": 1}
+    assert (store.directory/"seen").read_text().splitlines() == ["prepare smoke S1,S2", "smoke S1"]
+    (await client.post("/api/auth/login", headers=HEADERS, json=member)).raise_for_status()
+    inbox = (await client.get("/api/submitter/notifications")).json()
+    assert inbox["unread"] == 1
+    item, = inbox["items"]
+    assert (item["kind"], item["ticketId"], item["pending"]) == ("data", child, 1)
+    page = (await client.get(url + "/data-preparation")).json()
+    assert page["items"][0]["code"] == "S2" and "需专用录播样本" in page["items"][0]["reason"]
+    assert (await client.get(f"/api/tickets/{tid}/data-preparation")).status_code == 404
+    (await client.post(f"/api/submitter/notifications/{item['id']}/read?kind=data", headers=HEADERS)).raise_for_status()
+    assert (await client.get("/api/submitter/notifications")).json()["unread"] == 0
+
+
+@pytest.mark.anyio
+async def test_finished_smoke_report_remains_available_while_full_regression_is_blocked(platform):
+    client, store = platform
+    await login(client)
+    tid, body = seed(store, portable=True)
+    child = regression.create(store, tid, regression.Request(**body), "test")["id"]
+    await fake_runner(store, missing_data="R").execute(*store.claim())
+    url = f"/api/tickets/{child}/reports"
+    reports = (await client.get(url)).json()
+    smoke, = [report for report in reports if "html" in report["files"]]
+    assert "冒烟" in smoke["label"]
+    assert (await client.get(f"{url}/{smoke['ref']}/report.html")).status_code == 200
+    assert (await client.get(f"{url}/t1/report.html")).status_code == 404
+    assert not list((store.directory / "runs").glob("**/*-regression/report.html"))
+    assert (await client.get(f"{url}/overall/summary.json")).json()["reportReady"] is False
+
+
+@pytest.mark.anyio
+async def test_new_ticket_prepares_smoke_before_releasing_regression(platform, monkeypatch):
+    from pathlib import Path
+    _, store = platform
+    project = store.save_entry("projects",dict(name="新单数据准备",enabled=True,description=""))
+    store.create(str(uuid4()), fields(project) | product_scope(store, project, "https://fixture.example.test")
+                 | {"suite": "regression"})
+    runner = fake_runner(store)
+    script = Path(runner.binary)
+    first, body = script.read_text().split("\n", 1)
+    review_stub = """
+import json,sys
+from pathlib import Path
+j=json.loads(Path("submission.json").read_text())
+if j["phase"] == "review":
+    sys.stdin.read()
+    sys.path[:0]=TEST_PATHS
+    from coverage_fixture import write
+    plan=dict(key="course",mode="create",condition="未发布录播",prepare="创建专用课程",
+              locate="按编号回查",check_fields=["授课形式","发布状态"],cleanup="清理专用课程")
+    rows=[dict(用例编号=code,用例标题=code,操作步骤=["查看"],预期结果=["可见"],
+               备注="【冒烟】" if code == "S1" else "", 测试数据方案=[plan]) for code in ("S1","R")]
+    write(Path.cwd(),"qa-"+str(j["id"]),rows)
+    sys.exit(0)
+""".replace("TEST_PATHS", repr([str(Path(__file__).resolve().parents[1]), str(Path(__file__).parent)]))
+    script.write_text(first + "\n" + review_stub + body)
+    await run_with_preflight_pause(runner, store.claim(), monkeypatch)
+    ticket = store.all()[0]
+    assert ticket["status"] == "passed", ticket["result"]
+    assert (store.directory/"seen").read_text().splitlines() == [
+        "prepare smoke S1", "smoke S1", "prepare regression R", "regression R",
+    ]
+
+
+@pytest.mark.anyio
+async def test_resume_without_repeating_smoke(platform):
+    _, store = platform
+    tid, body = seed(store)
+    child = regression.create(store, tid, regression.Request(**body), "test")["id"]
+    runner = fake_runner(store, interrupt=True)
+    await runner.execute(*store.claim())
+    choice = store.execution_options(child)
+    assert choice["canResume"] and not choice["smokeRetry"]
+    store.retry(child, str(uuid4()), "continue", choice["target"])
+    await runner.execute(*store.claim())
+    ticket = store.all()[0]
+    assert ticket["status"] == "passed", ticket["result"]
+    assert (store.directory/"seen").read_text().splitlines() == ["smoke S1,S2", "regression R", "regression R"]
+
+
+@pytest.mark.anyio
+async def test_api_auth_is_bound_to_target_and_ticket(platform):
+    from backend import preflight
+    _, store = platform
+    tid, body = seed(store, kind="api", apiDocUrl="https://fixture.example.test/docs", apiAuth={"type":"bearer","secret":"old-value"})
+    options = store.execution_options(tid)["regression"]
+    env = store.save_entry("environments", dict(name="回归端", productId=options["productId"], terminal="web",
+        enabled=True, environment="验证", entry="https://staging.example.test", device=""))
+    body.update(environmentIds=[env["id"]], revision=store.execution_options(tid)["regression"]["revision"])
+    with quality.transaction(store, True) as db:
+        _, key = preflight.context(db,options["projectId"],options["productId"],body["environmentIds"],body["agentId"])
+        db.execute("INSERT INTO qa_preflight VALUES(?,?,?)",(key,quality.stamp(),"[]"))
+    with pytest.raises(ValueError, match="鉴权"):
+        regression.create(store,tid,regression.Request(**body),"test")
+    child = regression.create(store,tid,regression.Request(**body, apiAuth={"type":"bearer","secret":"new-value"}),"test")
+    assert "new-value" not in json.dumps(child)
+    assert store.job_access(child["id"])["auth"]["secret"] == "new-value"
+    assert store.job_access(tid)["auth"]["secret"] == "old-value"
+    await fake_runner(store).execute(*store.claim())
+    result = store.all()[0]
+    assert result["status"] == "passed" and result["result"]["counts"]["passed"] == 3, result["result"]
+    assert (store.directory/"seen").read_text().splitlines() == ["smoke S1,S2","regression R"]
+    body.update(requestId=str(uuid4()), revision=store.execution_options(child["id"])["regression"]["revision"])
+    with pytest.raises(ValueError, match="鉴权"):
+        regression.create(store,child["id"],regression.Request(**body),"test")
+
+
+@pytest.mark.anyio
+async def test_manual_smoke_acceptance_keeps_original_failure(platform):
+    _, store = platform
+    tid, body = seed(store)
+    child = regression.create(store,tid,regression.Request(**body),"test")["id"]
+    runner = fake_runner(store, failure=True)
+    await runner.execute(*store.claim())
+    run = store.execution_options(child)["smokeRetry"]["runId"]
+    with quality.transaction(store, True) as db:
+        waiver = json.dumps(dict(reason="人工核实", runId=run, recordedAt=quality.stamp()))
+        db.execute("UPDATE ticket_cases SET outcome=json_set(outcome,'$.manualAcceptance',json(?)) WHERE ticket_id=? AND code='S2'", (waiver,child))
+    option = store.execution_options(child)
+    assert option["manualRegression"]
+    store.retry(child,str(uuid4()),"continue",option["target"])
+    await runner.execute(*store.claim())
+    result = store.all()[0]["result"]
+    assert result.get("suite") == "regression" and result["counts"]["failed"] == 1, result
+    assert (store.directory/"seen").read_text().splitlines() == ["smoke S1,S2","regression R"]
+
+
+@pytest.mark.anyio
+async def test_only_selected_database_permitted_and_frozen(platform):
+    from backend import connections
+    _, store = platform
+    tid, body = seed(store)
+    project = store.execution_options(tid)["regression"]["projectId"]
+    for name in ["before", "after"]:
+        config = connections.ConnectionInput(name=name,engine="mysql",host="fixture.test",port=3306,
+            database="demo",username="reader",password="fixture-secret")
+        connections.save_connection(store,project,None,config.model_dump(),False)
+    option = store.execution_options(tid)["regression"]
+    assert "fixture-secret" not in json.dumps(option)
+    selected = option["databases"][1]["id"]
+    body.update(revision=option["revision"],databaseIds=[selected])
+    child = regression.create(store,tid,regression.Request(**body),"test")["id"]
+    assert [d["name"] for d in store.job_access(child)["databases"]] == ["after"]
+    connections.save_connection(store,project,selected,config.model_dump() | {"enabled":False},False)
+    with pytest.raises(ValueError,match="重新确认"):
+        store.job_access(child)

@@ -1,0 +1,216 @@
+"""Run a locked case set. The platform releases the second stage only after checking smoke evidence."""
+import copy
+import hashlib
+import json
+import shutil
+from pathlib import Path
+from zipfile import ZipFile, ZIP_DEFLATED
+
+from . import casefiles, execution_reports, execution_resume, regression, skill_reports
+from .requirement_qa import ExecutionBlocked
+
+
+def prompt(job, skill, login, page_tool):
+    purpose = "本单只执行首轮已评审的冒烟批次。剩余用例由平台在冒烟结束后另行安排补充。"
+    if job.get("sourceTicketId"):
+        purpose = "本单为已有用例回归，已完成评审。终端映射见 regression.terminalMap。"
+    elif job.get("platformStages") and not job.get("smokeExecution"):
+        purpose = "本单沿用两轮评审确认的用例，按平台安排逐阶段执行。"
+    text = f"""{skill}
+{purpose}直接执行平台指定的用例，禁止重新解析需求、访问原型、设计或改写用例及其业务预期。
+读取 submission.json 的 testEnvironments 和 testAccounts。仅按映射使用本次目标，忽略用例中的历史入口和旧账号。允许适配定位及脚本。严格遵守前置、清理和同一业务记录独立回查要求。条件不符或缺少指定数据库时记录阻塞。
+{login} 仅在账号绑定的同源入口使用凭据，设备使用 qa_runtime.test_device_login(environment_id, account=索引)。跨端关联相同业务 ID。
+页面按清单使用{page_tool}，Playwright 使用独立无头浏览器和 tests/ui/ 的 pytest 节点。接口通过 ./qa-pytest 和 qa_runtime.api_request 调用。只读查库使用 qa_runtime.lookup。严禁在日志、代码、证据或交付文件中输出凭据。
+按 selected-cases.json 逐条执行，只执行其中的编号，不得自行启动其他阶段。每条开始时更新批次目录 case_progress.json 的 project_id、run_id、started 数组。逐条原子更新 execution_result.json，含 project_id、run_id、cases 数组，保留原有行。每条含 case_id、status（已通过、未通过、阻塞、待执行），实测需 actual_result、expected_result 和 evidence（相对批次目录的证据文件路径数组），未执行写 reason。pytest 和 Playwright 必须提供 pytest_nodeid 和本批 junit.xml。页面通过留脱敏观察记录，失败或阻塞留关键截图；接口留脱敏请求、响应和回查证据。
+缺陷写入 projects/qa-{job['id']}/artifacts/defects.json 的 bugs 和 defects.xlsx，保留本轮先前缺陷。复现步骤写明入口、角色、输入、操作、数据定位与核验。更新项目 artifacts/test_cases.xlsx。只回传结果和证据，报告由平台在整个阶段对账完成后生成。不要生成或刷新 report.html、调用 finalize-execution，或改写执行清单、原已核实证据。"""
+    if job["kind"] == "stress":
+        text += f" 仅按已确认的压测目标和参数 {job['stress']}，每场景在 pytest 调用一次 qa_runtime.stress_test(run_id, case_id, method, path, ...)，按验收标准断言并保存返回的指标 JSON 到 evidence。"
+    if job["execution"].get("instructions"):
+        text += "\n本次范围内的补充关注点：" + job["execution"]["instructions"]
+    return text
+
+
+def write(folder, name, value):
+    path = folder / name
+    if path.is_symlink() or not path.resolve().is_relative_to(folder.resolve()):
+        raise ExecutionBlocked("批次文件路径无效")
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def locked_files(folder, rows):
+    files = {}
+    for row in rows:
+        for rel in row.get("evidence", []):
+            if not isinstance(rel, str) or "\\" in rel or rel == "evidence.zip":
+                raise ExecutionBlocked("既有证据路径无效")
+            path = casefiles.local_file(folder, folder / rel)
+            if not path or path != folder.resolve() / rel or ".." in Path(rel).parts or Path(rel).is_absolute():
+                raise ExecutionBlocked("既有证据路径无效")
+            files[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return files
+
+
+def carry_smoke(old, new, rows):
+    """Give the final report its own evidence and verified measurements, never reissue a request."""
+    copied = copy.deepcopy(rows)
+    for row in copied:
+        names = {}
+        for i, rel in enumerate(row.get("evidence", [])):
+            path = casefiles.local_file(old, old / rel)
+            if not path or ".." in Path(rel).parts or Path(rel).is_absolute():
+                raise ExecutionBlocked("冒烟证据缺失")
+            name = "smoke-" + hashlib.sha256(rel.encode()).hexdigest()[:20] + path.suffix
+            if rel.startswith("stress-") and rel.endswith(".json"):
+                name = "stress-" + name
+                doc = casefiles.read_doc(old, path)
+                write(new, name, dict(doc, sourceRunId=old.name, run_id=new.name, evidence=name))
+            else:
+                if (new / name).is_symlink():
+                    raise ExecutionBlocked("冒烟证据路径无效")
+                shutil.copyfile(path, new / name)
+            row["evidence"][i] = name
+            names[rel] = name
+        for binding in row.get("data_bindings", []):
+            binding["evidence"] = [names.get(path, path) for path in binding["evidence"]]
+    if casefiles.local_file(old, old / "junit.xml"):
+        if (new / "junit.xml").is_symlink():
+            raise ExecutionBlocked("报告路径无效")
+        shutil.copyfile(old / "junit.xml", new / "junit.xml")
+    return copied
+
+
+def record_results(batch, plan, rows):
+    counts = execution_reports.tally(len(plan["cases"]), rows)
+    base = {k: plan[k] for k in ("project_id", "run_id", "suite")}
+    write(batch, "summary.json", base | {"counts": counts})
+    write(batch, "case_reconciliation.json", base | {"counts": counts, "cases": rows})
+    return counts
+
+
+def publish_report(root, batch, plan, counts, rows, cases, title):
+    if (batch / "evidence.zip").is_symlink() or (batch / "report.html").is_symlink():
+        raise ExecutionBlocked("报告或证据归档路径无效")
+    if not casefiles.local_file(batch, batch / "evidence.zip"):
+        with ZipFile(batch / "evidence.zip", "w", ZIP_DEFLATED) as bundle:
+            for path in locked_files(batch, rows):
+                bundle.write(batch / path, path)
+    if casefiles.local_file(batch, batch / "report.html"):
+        return
+    project = plan["project_id"]
+    scope = execution_reports.SUITE_LABELS[plan["suite"]]
+    status = "failed" if counts["failed"] else "passed"
+    report = execution_reports.BatchReport("stage", scope, status, batch.stat().st_mtime_ns // 1_000_000,
+        execution_reports.count_note(counts), counts, plan["run_id"],
+        {"json": batch / "case_reconciliation.json", "zip": batch / "evidence.zip"}, batch)
+    definitions = {c["用例编号"]: c for c in cases}
+    measured = [{"code": row["case_id"], "definition": definitions.get(row["case_id"]), "outcome": row} for row in rows]
+    defects = casefiles.native_rows(root, root / "projects" / project / "artifacts" / "defects.json", "bugs", project)
+    html = skill_reports.render(f"{title} · {scope}测试报告", project, report, measured, defects=defects)
+    (batch / "report.html").write_text(html, encoding="utf-8")
+
+
+async def execute(root, job, definitions, instructions, invoke, stage, previous, checkpoints, manual, check, *,
+                  smoke_only=False, prepare=None, verify_preparation=None):
+    project = f"qa-{job['id']}"
+    auto, smoke = regression.split(definitions)
+    folder = root / "reports" / project
+    smoke_id = project + "-smoke"
+    final_id = project + "-regression"
+    prior = []
+    smoke_dir = folder / smoke_id
+    phases = ([("smoke", smoke, smoke_id)] if smoke else []) + [("regression", auto, final_id)]
+    if smoke_only:
+        # Additional cases from explicitly selected regression suites are part of this batch.
+        phases = [("smoke", auto, smoke_id)]
+    for suite, cases, run in phases:
+        check()
+        batch = folder / run
+        if batch.resolve() != root.resolve() / "reports" / project / run:
+            raise ExecutionBlocked("回归批次目录无效")
+        batch.mkdir(exist_ok=True, parents=True)
+        plan = casefiles.selection_manifest(project, dict(id=job["id"],cases=cases),
+            job["kind"],job["execution"]["agentType"],job["execution"]["pageDriver"])
+        plan.update(run_id=run,suite=suite)
+        if suite == "regression" and smoke:
+            plan["parent_run_id"] = smoke_id
+        existing = casefiles.read_doc(root, batch / "execution_manifest.json")
+        if existing and existing != plan:
+            raise ExecutionBlocked("已保存的执行范围与回归快照不一致。")
+        write(batch,"execution_manifest.json",plan)
+        if manual and suite == "smoke":
+            if manual != run:
+                raise ExecutionBlocked("人工验收与冒烟批次不符。")
+            measured = casefiles.scoped_results(root, plan)
+            if not measured:
+                raise ExecutionBlocked("人工验收的冒烟证据已缺失。")
+            prior = measured["rows"]
+            stage("smoke","done")
+            continue
+        kept = checkpoints.get(run, {}).get("completed", [])
+        if suite == "regression" and prior:
+            # On resume, keep the already copied phase rows and add any missing smoke decisions.
+            ids = {r["case_id"] for r in kept}
+            missing = [r for r in prior if r["case_id"] not in ids]
+            if missing:
+                carried = carry_smoke(smoke_dir, batch, missing)
+                execution_resume.carry_data_bindings(root, project, smoke_dir, batch, carried)
+                kept = kept + carried
+        keep = {r["case_id"]: r for r in kept}
+        todo = [r for r in cases if r["用例编号"] not in keep]
+        prepared = {}
+        if prepare:
+            data_blockers, prepared = await prepare(batch, plan, todo)
+            kept = kept + data_blockers
+            keep.update({r["case_id"]: r for r in data_blockers})
+            todo = [r for r in todo if r["用例编号"] not in keep]
+        write(root,"selected-cases.json",todo)
+        execution_resume.write_results(batch,project,run,kept,{})
+        evidence = locked_files(batch,kept)
+        if suite == "regression" and prior:
+            stage("report", "pending")
+        stage(suite,"in_progress")
+        if todo:
+            # A resumed execution can carry a report written before these cases were rerun.
+            for name in ("report.html", "evidence.zip"):
+                (batch / name).unlink(missing_ok=True)
+            job["regressionStage"] = suite
+            write(root,"submission.json",job)
+            suffix = f"\n当前阶段 {suite}，仅使用 reports/{project}/{run}/execution_manifest.json。run_id={run}。本次新增执行 {len(todo)} 条。"
+            suffix += "只对 selected-cases.json 的编号执行业务操作。保留 execution_result.json 的既有结论和数据准备阻塞行。"
+            if prepared:
+                suffix += "已就绪的记录已冻结。若临执行时初始状态失效，将该条登记为阻塞并说明变化。"
+            if manual:
+                suffix += "冒烟阶段已人工验收，保持原始实测状态。"
+            await invoke(instructions + suffix, log_prefix=run)
+        check()
+        if verify_preparation and prepared:
+            verify_preparation(batch, plan, prepared)
+        if casefiles.read_doc(root,batch/"execution_manifest.json") != plan or evidence != locked_files(batch,kept):
+            raise ExecutionBlocked("回归清单或已核实的证据被修改。")
+        if previous and run in checkpoints:
+            execution_resume.reconcile(previous,root,project,{run:checkpoints[run]})
+        if suite == "regression" and prior:
+            nodes = {r["pytest_nodeid"] for r in prior if r.get("pytest_nodeid")}
+            if nodes:
+                execution_resume.merge_junit(smoke_dir,batch,nodes)
+        measured = casefiles.scoped_results(root,plan)
+        if not measured or any(r != keep[r["case_id"]] for r in measured["rows"] if r["case_id"] in keep):
+            raise ExecutionBlocked("本阶段未完成逐条对账，或已保留的结果被改写。请核对证据后继续。")
+        rows = measured["rows"]
+        if measured["data_adjusted"]:
+            execution_resume.write_results(batch, project, run, rows, {})
+        counts = record_results(batch, plan, rows)
+        finished = execution_reports.scope_complete(counts)
+        passed = counts["passed"] == counts["total"]
+        stage(suite, "done" if finished and (passed or suite == "regression") else "blocked")
+        if finished:
+            stage("report", "in_progress")
+            publish_report(root, batch, plan, counts, rows, cases, job["title"])
+            stage("report", "done")
+        if suite == "smoke" and passed and not smoke_only:
+            prior = rows
+            continue
+        result = execution_reports.verified_batches(root,project,run)
+        if not result:
+            raise ExecutionBlocked("阶段结果与执行清单不匹配。")
+        return dict(result[0], complete=smoke_only or suite=="regression")

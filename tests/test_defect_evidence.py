@@ -1,0 +1,164 @@
+"""Evidence is scoped to the immutable report, regardless of the editable notes."""
+
+from base64 import b64decode
+from zipfile import ZipFile
+
+import pytest
+from test_defects import setup_ticket
+from test_quality_workflow import HEADERS, authenticated
+from test_roles import account, role
+
+from backend import casework, issue_evidence, quality
+
+PNG = b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+)
+
+
+def fixture(store, tid):
+    root = store.directory / "runs"
+    report = root / f"qa-{tid}-aabbccdd" / "reports" / f"qa-{tid}" / "batch"
+    folder = report / "evidence"
+    folder.mkdir(parents=True)
+    (folder / "one.png").write_bytes(PNG)
+    (folder / "fake.png").write_bytes(b"<html>bad</html>")
+    (folder / "private.png").write_bytes(PNG)
+    (report / "outside.png").write_bytes(PNG)
+    (folder / "escaped.png").symlink_to(report / "outside.png")
+    archive = report / "evidence.zip"
+    with ZipFile(archive, "w") as z:
+        z.writestr("evidence/第二张.png", PNG)
+        z.writestr("evidence/details.json", b'{"id":42}')
+        z.writestr("evidence/not-listed.png", PNG)
+    raw = [
+        "evidence/one.png",
+        "evidence/第二张.png",
+        "evidence/details.json",
+        "evidence/one.png",
+        "evidence/../outside.png",
+        "evidence/escaped.png",
+        "evidence/fake.png",
+        "evidence/missing.png",
+        "https://example.test/a.png",
+        "/tmp/private.png",
+        "evidence/action.svg",
+        "evidence/../../other.json",
+    ]
+    with quality.transaction(store, True) as db:
+        casework.persist(
+            db,
+            tid,
+            0,
+            dict(
+                defects=[
+                    {"缺陷编号": "BUG-1", "标题": "旧值", "用例编号": "C1", "证据": raw}
+                ],
+                assets={"evidence": str(archive.relative_to(root))},
+            ),
+        )
+        iid = db.execute("SELECT id FROM qa_issues WHERE ticket=?", (tid,)).fetchone()[
+            0
+        ]
+    return f"/api/tickets/{tid}/issues/{iid}", report
+
+
+@pytest.mark.anyio
+async def test_evidence_files_are_bound_to_ticket_defect_and_attempt(
+    platform, monkeypatch
+):
+    client, store = platform
+    await authenticated(client)
+    tid, _, _ = setup_ticket(store)
+    issue, folder = fixture(store, tid)
+    root = issue + "/evidence"
+    entries = (await client.get(root)).json()
+    assert [e["name"] for e in entries] == [
+        "one.png",
+        "第二张.png",
+        "details.json",
+        "escaped.png",
+        "fake.png",
+        "missing.png",
+    ]
+    assert len({f["key"] for f in entries}) == len(entries)
+    urls = [root + "/" + e["key"] for e in entries]
+    for url in urls[:2]:
+        response = await client.get(url)
+        assert (
+            response.content == PNG and response.headers["content-type"] == "image/png"
+        )
+        assert response.headers["content-disposition"].startswith("inline;")
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert "no-store" in response.headers["cache-control"]
+        assert (
+            (await client.get(url + "?download=true"))
+            .headers["content-disposition"]
+            .startswith("attachment;")
+        )
+    log = await client.get(urls[2])
+    assert log.json() == {"id": 42} and log.headers["content-disposition"].startswith(
+        "attachment;"
+    )
+    for url in urls[3:] + [
+        root + "/bogus",
+        urls[0].replace(f"/tickets/{tid}/", "/tickets/999/"),
+    ]:
+        assert (await client.get(url)).status_code == 404
+    assert (
+        await client.post(
+            issue,
+            headers=HEADERS,
+            json={"action": "confirm", "record": {"evidence": "evidence/private.png"}},
+        )
+    ).status_code == 200
+    assert (await client.get(root)).json() == entries
+    # The old batch is archived, then a newer run uses the same filename.
+    with quality.transaction(store, True) as db:
+        db.execute("UPDATE ticket_defects SET batch=-1 WHERE ticket_id=?", (tid,))
+        db.execute("UPDATE case_assets SET batch=-1 WHERE ticket_id=?", (tid,))
+        db.execute(
+            "INSERT INTO ticket_attempts(ticket_id,attempt,status,finished,files) VALUES(?,1,'failed',0,'{}')",
+            (tid,),
+        )
+        new = folder.parent / "other" / "evidence.zip"
+        new.parent.mkdir()
+        with ZipFile(new, "w") as z:
+            z.writestr("evidence/第二张.png", PNG + b"other-batch")
+        db.execute(
+            "INSERT INTO case_assets VALUES(?,0,'evidence',?)",
+            (tid, str(new.relative_to(store.directory / "runs"))),
+        )
+    assert (await client.get(urls[1])).content == PNG
+    monkeypatch.setattr(issue_evidence, "MAX_BYTES", 10)
+    for url in urls[:2]:
+        assert (await client.get(url)).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_evidence_personal_read_is_scoped_to_owner(platform):
+    client, store = platform
+    await authenticated(client)
+    tid, _, _ = setup_ticket(store)
+    issue, _ = fixture(store, tid)
+    root = issue + "/evidence"
+    url = root + "/" + (await client.get(root)).json()[0]["key"]
+    role_id = await role(client, "仅本人", ["my-tickets"])
+    uid, owner = await account(client, "proof-owner", role_id)
+    _, other = await account(client, "proof-other", role_id)
+    assert (
+        await client.put(
+            f"/api/tickets/{tid}/submitter", headers=HEADERS, json={"accountId": uid}
+        )
+    ).status_code == 200
+    client.cookies.clear()
+    assert (await client.get(url)).status_code == 401
+    for credentials, expected in [(other, 404), (owner, 200)]:
+        assert (
+            await client.post("/api/auth/login", headers=HEADERS, json=credentials)
+        ).status_code == 200
+        assert (await client.get(root)).status_code == expected
+        assert (await client.get(url)).status_code == expected
+        assert (
+            await client.post(issue, headers=HEADERS, json={"action": "confirm"})
+        ).status_code == expected
+    assert (await client.get(url)).content == PNG

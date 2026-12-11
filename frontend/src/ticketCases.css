@@ -1,0 +1,233 @@
+.ticket-card.ticket-case-panel {
+  --case-gutter: clamp(14px, 2vw, 24px);
+  container-type: inline-size;
+  padding: 0;
+}
+.ticket-cases-head, .case-scope-bar, .case-list-tools, .case-list-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-inline: var(--case-gutter);
+}
+.ticket-cases-head {
+  justify-content: space-between;
+  padding-block: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.ticket-case-panel .ticket-cases-head h2 { margin: 0; }
+.ticket-case-modes {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  background: var(--ground);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.ticket-case-modes button {
+  min-height: 30px;
+  padding: 4px 14px;
+  border-radius: 5px;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.ticket-case-modes button[aria-pressed=true] {
+  background: var(--surface);
+  box-shadow: 0 1px 4px #24314c26;
+  color: var(--accent);
+  font-weight: 650;
+}
+.case-scope-bar { justify-content: space-between; padding-top: 8px; border-bottom: 1px solid var(--line); }
+.case-scopes, .case-utilities, .case-badges, .case-pages { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.case-scopes { gap: 16px; }
+.case-scopes button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding: 10px 0 11px;
+  border-bottom: 2px solid transparent;
+  color: var(--secondary);
+  font-size: 14px;
+}
+.case-scopes button span {
+  padding-inline: 6px;
+  border-radius: 5px;
+  background: var(--ground);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.case-scopes button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); font-weight: 650; }
+.case-scopes button[aria-pressed=true] span { background: var(--purple-soft); }
+.case-utilities { gap: 12px; }
+.case-utility {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 2px 0;
+  font-size: 13px;
+  color: var(--secondary);
+  text-decoration: none;
+}
+.case-utility:hover, .case-utility[aria-expanded=true], .case-title-button:hover { color: var(--accent); }
+.case-list-tools { padding-block: 14px; gap: 10px; }
+.case-list-tools .search { width: min(260px, 100%); }
+.case-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-inline: 9px;
+  min-height: 38px;
+  max-width: 100%;
+  border: 1px solid #cbd4e1;
+  border-radius: 7px;
+  color: var(--secondary);
+}
+.case-select select { min-width: 0; background: transparent; border: 0; padding: 5px 0; color: inherit; font: inherit; font-size: 13px; }
+.case-main-action { margin-left: auto; }
+.case-bulk-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.case-manual-notice { margin: 0 var(--case-gutter) 12px; font-size: 14px; color: #176347; }
+.ticket-case-panel :is(button, a, input, select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ticket-case-panel .search input:focus-visible { outline: none; }
+.ticket-case-table { table-layout: fixed; white-space: normal; }
+.ticket-case-table th { height: 34px; background: #f6f8fb; }
+.ticket-case-table td { padding-block: 10px; vertical-align: middle; }
+.ticket-case-table tr { cursor: default; }
+.ticket-case-table .case-check-cell { width: 48px; padding-left: var(--case-gutter); padding-right: 6px; }
+.case-check-cell input { width: 15px; height: 15px; margin: 0; vertical-align: middle; accent-color: var(--accent); }
+.case-check-cell label { display: inline-flex; align-items: center; gap: 8px; }
+.case-check-cell label span { display: none; }
+.ticket-case-table .case-scope-cell { width: clamp(82px, 14cqi, 176px); }
+.ticket-case-table .case-status-cell { width: 160px; text-align: left; }
+.ticket-case-table:where(:not(.review-table)) .case-status-cell { width: clamp(140px, 18cqi, 224px); }
+.ticket-case-table .case-action-cell { width: calc(9rem + var(--case-gutter)); padding-right: var(--case-gutter); text-align: left; }
+.case-row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; }
+.case-row-actions .text-btn { min-height: 32px; padding-inline: 0; white-space: nowrap; }
+.manual-decision-body > p { margin:0 0 12px; }
+.manual-batch-list {
+  max-height: min(32vh, 285px);
+  overflow: auto;
+  margin: 0 0 12px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  list-style: none;
+}
+.manual-batch-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-block: 9px; font-size: 14px; }
+.manual-batch-list li + li { border-top: 1px solid var(--line); }
+.manual-batch-list li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.manual-batch-list code { margin-right: 8px; font-size: 12px; color: var(--muted); }
+.manual-batch-list .case-chip { flex: none; }
+.ticket-case-table.review-table .case-action-cell { width: 108px; text-align: right; }
+.ticket-case-table .picked { background: #f7f6fe; }
+.case-name-cell { overflow-wrap: anywhere; }
+.case-title-button, .case-title { text-align: left; font-weight: 550; line-height: 1.45; }
+.case-title-button { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 0; color: var(--ink); }
+.case-title-button svg { flex: none; color: var(--muted); }
+.case-name-cell code, .case-detail > code { display: block; margin-top: 2px; font-size: 12px; line-height: 1.4; color: var(--muted); }
+.case-block-reason {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px;
+  margin: 5px 0 0;
+  color: var(--secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.case-block-reason > strong { color: #835217; font-weight: 600; }
+.case-kind, .case-manual { color: var(--secondary); font-size: 12px; }
+.case-kind.smoke { color: #554099; font-weight: 600; }
+.case-manual { display: block; }
+.case-badges { gap: 5px; }
+.case-chip, .case-acceptance {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: #eff2f6;
+  color: #4b586d;
+  font-size: 12px;
+  line-height: 1.6;
+  font-weight: 550;
+}
+.case-chip.positive { color: #176347; background: #e8f5ee; }
+.case-chip.negative { color: #963644; background: #fcecef; }
+.case-chip.warning { color: #835217; background: #fbf0dd; }
+.case-chip.active { color: #4e3ca2; background: var(--purple-soft); }
+.case-acceptance { background: white; color: #3e5875; box-shadow: inset 0 0 0 1px #bccbdb; }
+.case-list-footer { justify-content: space-between; padding-block: 12px; border-top: 1px solid var(--line); color: var(--secondary); font-size: 13px; }
+.case-pages { font-variant-numeric: tabular-nums; }
+.case-list-empty { padding: 22px var(--case-gutter); text-align: center; color: var(--secondary); font-size: 14px; }
+.case-list-empty p { margin: 0 0 6px; }
+.ticket-case-body :is(.field-help, .case-assets, .case-progress-summary, .notice, .error, .muted),
+#case-preflight, .case-coverage, .review-next { margin: 12px var(--case-gutter); }
+.ticket-case-body .modal :is(.error, .muted) { margin-inline: 0; }
+.ticket-case-body .case-assets { gap: 12px; }
+.ticket-case-body .case-assets .text-btn { font-size: 12px; }
+.case-coverage, .review-next { padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--ground); }
+.case-coverage dl { margin: 0; padding: 8px 0; font-size: 13px; line-height: 1.6; }
+.case-coverage dl + dl { border-top: 1px solid var(--line); }
+.case-coverage dt { font-weight: 600; }
+.case-coverage dd { margin: 2px 0 0; color: var(--secondary); }
+.case-coverage ul { margin: 0; padding-left: 1.25em; }
+.review-next .quality-check { margin: 0 0 10px; background: var(--surface); }
+.ticket-case-panel .modal-head h2 { margin: 0; font-size: 18px; }
+.ticket-case-panel .case-detail h3 { margin-block: 6px 10px; font-size: 17px; }
+.case-detail .case-fields { padding-top: 14px; margin: 14px 0 0; border-top: 1px solid var(--line); line-height: 1.65; }
+
+@container (max-width: 760px) {
+  .case-execution-tools .search { flex: 1 1 150px; min-width: 0; }
+}
+@container (max-width: 620px) {
+  .case-scope-bar { gap: 0 12px; }
+  .case-scope-bar .case-utilities { padding-block: 5px; }
+  .case-list-tools .search { flex: 1 1 175px; width: auto; }
+  .ticket-case-table, .ticket-case-table thead, .ticket-case-table tbody { display: block; }
+  .ticket-case-table thead tr { display: block; position: relative; }
+  .ticket-case-table thead th:not(.case-check-cell) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .ticket-case-table thead .case-check-cell { display: flex; align-items: center; width: 100%; }
+  .case-check-cell label span { display: inline; }
+  .ticket-case-table tbody tr {
+    display: grid;
+    grid-template-columns: 16px auto minmax(0, 1fr) 8rem;
+    grid-template-areas: "check name name name" ". scope status action";
+    align-items: center;
+    gap: 6px 9px;
+    padding: 11px var(--case-gutter);
+    border-bottom: 1px solid var(--line);
+  }
+  .ticket-case-table.review-table tbody tr {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    grid-template-areas: "check name name" ". status action";
+  }
+  .ticket-case-table.read-only-case-table tbody tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "name name" "scope status";
+  }
+  .ticket-case-table tbody td[class] { width: auto; padding: 0; border: 0; }
+  .ticket-case-table tbody .case-check-cell { grid-area: check; align-self: start; padding-top: 3px; }
+  .case-name-cell { grid-area: name; }
+  .case-scope-cell { grid-area: scope; }
+  .case-status-cell { grid-area: status; }
+  .case-action-cell { grid-area: action; }
+  .case-action-cell button { min-height: 28px; }
+}
+@container (max-width: 420px) {
+  .ticket-cases-head { gap: 8px; padding-block: 12px; }
+  .ticket-case-modes button { padding-inline: 9px; }
+  .case-scope-bar { display: grid; }
+  .case-scope-bar .case-utilities { justify-self: start; }
+  .case-list-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .case-list-tools .search { grid-column: 1 / -1; }
+  .case-execution-tools .search { grid-column: 1; width: 100%; }
+  .case-bulk-actions { grid-column: 1 / -1; margin: 0; }
+  .case-bulk-actions .btn { flex: 1 0 auto; }
+  .case-select { justify-self: start; }
+  .case-main-action { grid-column: 2; }
+}
+@container (max-width: 360px) {
+  .ticket-case-table tbody tr {
+    grid-template-columns: 16px auto minmax(0, 1fr);
+    grid-template-areas: "check name name" ". scope status" ". action action";
+  }
+}
