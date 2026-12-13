@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import {
+  Activity,
   Bot,
   Bell,
   Shield,
@@ -41,6 +42,7 @@ import AccountSettings from "./AccountSettings.vue";
 import { personalMenus, type User } from "./access";
 import CatalogPage from "./CatalogPage.vue";
 import ExecutorStatusPanel from "./ExecutorStatus.vue";
+import UsageDashboard from "./UsageDashboard.vue";
 import ProductLibrary from "./ProductLibrary.vue";
 import {renameRelease} from "./productCases";
 import { archiveDemo, changed, checkDemoCaseTypes, choices, demoAcceptance, primaryRef, seedLibrary } from "./quality";
@@ -105,6 +107,7 @@ const managementItems = [
   { id: "models", name: "模型配置", icon: Cpu },
   { id: "agents", name: "Agent 配置", icon: Bot },
   { id: "runner", name: "执行器状态", icon: Cpu },
+  { id: "usage", name: "Token 使用", icon: Activity },
 ] as const;
 const systemItems = [
   { id: "accounts", name: "账号管理", icon: UsersRound },
@@ -112,6 +115,7 @@ const systemItems = [
 ] as const;
 const nav = [...workspaceItems, ...managementItems, ...systemItems];
 function canOpen(id: string) {
+  if (id === "usage") return !demo.value && props.user?.role === "superadmin";
   if (space.value === "demo" && id === "my-tickets" && props.user?.role !== "submitter") return true;
   return props.user?.role === "submitter" ? Boolean(props.user.menus?.includes(id)) : !personalMenus.includes(id);
 }
@@ -1459,7 +1463,7 @@ async function logout() {
                           ? "维护执行器使用的模型和连接凭据。"
                           : page === "agents"
                             ? "维护 Agent、模型与 Skill 组合，选择新提测单的默认执行器。"
-                            : page === "roles" ? "为角色配置可访问菜单。" : "查看已维护的执行器能否接单。"
+                            : page === "roles" ? "为角色配置可访问菜单。" : page === "runner" ? "查看已维护的执行器能否接单。" : "查看各阶段 Token、耗时与预算使用情况。"
               }}
             </p>
           </div>
@@ -1550,6 +1554,7 @@ async function logout() {
         </div>
         <SubmitterAccounts v-else-if="page === 'accounts'" :key="space" :space="space" />
         <RoleManagement v-else-if="page === 'roles' && !demo" :user="user" />
+        <UsageDashboard v-else-if="page === 'usage' && !demo" />
         <SubmitterWorkspace v-else-if="!demo && user && personalMenus.includes(page)" :user="user" @unread="unread = $event" />
         <ExecutorStatusPanel v-else-if="page === 'runner'" :profiles="statusProfiles" :demo="demo"
           :connected="available" :loaded="demo || profilesLoaded" :loading="runnerLoading"

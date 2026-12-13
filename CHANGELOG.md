@@ -1,5 +1,12 @@
 # 平台变更记录
 
+## 2026-12-12
+
+- **执行器阶段治理与 Token 审计灰度骨架落地**。新增 review、data_prepare、smoke、regression、repair 五个执行阶段，可按阶段通过环境变量覆盖模型、推理强度、软/硬超时、修复次数、Token 预算、沙箱、审批策略和工具范围；data_prepare 默认使用 workspace-write 与 on-request。新增 qa_stage_attempt、qa_usage_event 审计数据，兼容 camelCase/snake_case 与 JSONL 最新用量，缺失或损坏的用量记为 unknown，并记录预算是否超限。
+- **App Server 灰度接入 data_prepare，并启用受控 repair turn**。设置 `CHUANGLIAN_RUNNER_APP_SERVER=1` 启用同一 run root 的 App Server 会话，设置 `CHUANGLIAN_RUNNER_REPAIR_TURN=1` 允许在首轮已取得同一 Codex thread 后执行修复回合。初始化或首轮 turn/start 被拒时可安全回退 CLI；一旦已有成功回合，修复只复用原 thread，不降级 CLI、不自动重跑。turn/start 超时、断线或回合标识缺失按“状态不确定/执行失败”终止，避免重复产生业务副作用。
+- **readiness repair 只处理可修复结构错误**。数据准备首轮通过后逐项复核，仅对数据绑定缺失、证据缺失、手机号明细缺失、不存在性未核验、归属缺失、跨端标识不一致和登记无效最多发起两次修复；环境、权限、入口不可用及未分类错误保留人工处理。修复期间冻结 manifest、数据方案和业务结果，已就绪 binding 的业务标识、记录 ID、观测值和证据 SHA256 不得变化；临时准备单和结构化错误包在结束后清理。
+- **验证结果**。阶段配置、审计、用量、App Server、会话复用、数据准备等 59 项专项测试全部通过，前端类型检查与生产构建通过。完整回归（排除发布测试）为 236 passed、88 failed，失败数与整改前基线相同，均为仓库既有的 Windows 假 CLI、Unix shebang 和权限位兼容问题。本次未提交 Git、未发布、未重启本地服务，`http://127.0.0.1:5186/` 继续保持 PID 6940。
+
 ## 2026-12-11
 
 - **修复 Windows 本机 Codex 与 ZCode 执行器检测**。npm CLI 启动器通过同目录 PowerShell 脚本调用，检测、批次执行和 Codex 对话使用一致的启动方式。已验证本机 Codex 与 ZCode PowerShell 启动器均能执行，新增的完整 pytest 因当前 Python 环境缺少 FastAPI 依赖未能运行。

@@ -6,13 +6,12 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import sys
 import tempfile
 from contextlib import ExitStack, closing, suppress
 from pathlib import Path
 
-from . import cli_process, data_preparation, feishu_prototype, preparation_browser, smoke_design, test_data
+from . import app_server, cli_process, data_preparation, feishu_prototype, preparation_browser, runner_session, smoke_design, stage_audit, stage_config, test_data, usage
 from uuid import uuid4
 
 from .store import Store, now
@@ -302,6 +301,54 @@ def prompt(project, job):
     )
 
 
+def stage_model_arguments(policy, arguments):
+    """Apply stage model overrides while preserving the executor defaults."""
+    result = list(arguments)
+    if policy.model is not None:
+        if "--model" in result:
+            index = result.index("--model")
+            if index + 1 < len(result):
+                result[index + 1] = policy.model
+            else:
+                result.append(policy.model)
+        else:
+            result[0:0] = ["--model", policy.model]
+    if policy.effort is not None:
+        setting = "model_reasoning_effort=" + json.dumps(policy.effort)
+        replaced = False
+        for index in range(len(result) - 1):
+            if result[index] == "-c" and result[index + 1].startswith("model_reasoning_effort="):
+                result[index + 1] = setting
+                replaced = True
+                break
+        if not replaced:
+            result.extend(["-c", setting])
+    return result
+
+
+def stage_app_server_arguments(policy, arguments, shell_settings=()):
+    """Keep provider settings but pass model and effort through App Server RPC."""
+    del policy
+    result = []
+    index = 0
+    while index < len(arguments):
+        item = arguments[index]
+        if item == "--model":
+            index += 2
+            continue
+        if (
+            item == "-c"
+            and index + 1 < len(arguments)
+            and arguments[index + 1].startswith("model_reasoning_effort=")
+        ):
+            index += 2
+            continue
+        result.append(item)
+        index += 1
+    result.extend(shell_settings)
+    return result
+
+
 class Runner:
     def __init__(self, store: Store):
         self.store = store
@@ -564,6 +611,7 @@ class Runner:
         review_stop = ""
         approved_design = None
         preparing_data = False
+        preparation_session_slot = {}
         managed_run = False
         selected_preparation = None
         deferred_preparation = []
@@ -718,8 +766,7 @@ class Runner:
                 self.info["seen"] = now()
                 if not self.store.pulse(job["id"], lease):
                     if process and process.returncode is None:
-                        with suppress(ProcessLookupError):
-                            os.killpg(process.pid, signal.SIGTERM)
+                        await app_server.terminate(process)
                     return
                 pending = sync_questions()
                 if review_running and pending:
@@ -765,20 +812,21 @@ class Runner:
 
         async def halt():
             if process and process.returncode is None:
-                group = process.pid
-                with suppress(ProcessLookupError):
-                    os.killpg(group, signal.SIGTERM)
-                    for _ in range(40):
-                        await asyncio.sleep(.1)
-                        os.killpg(group, 0)
-                    os.killpg(group, signal.SIGKILL)
-                await process.wait()
+                await app_server.terminate(process)
 
         def write_submission():
             (root / "submission.json").write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        async def invoke(instructions, *, review_only=False, log_prefix=None, phase_label=None):
-            options = dict(review_only=review_only, log_prefix=log_prefix, phase_label=phase_label)
+        async def invoke(instructions, *, review_only=False, log_prefix=None, phase_label=None,
+                         repair=False, repair_index=0):
+            options = dict(
+                review_only=review_only,
+                log_prefix=log_prefix,
+                phase_label=phase_label,
+                repair=repair,
+                repair_index=repair_index,
+                session_slot=preparation_session_slot if preparing_data else None,
+            )
             grant = None
             if task and task["mode"] == "execute" and not review_only and not preparing_data:
                 with quality.transaction(self.store) as db:
@@ -805,70 +853,243 @@ class Runner:
                 access["testLogins"], access["testEnvironments"] = logins, envs
                 (root / f".qa-login-{index}.json").unlink(missing_ok=True)
 
-        async def invoke_worker(instructions, *, review_only=False, log_prefix=None, phase_label=None):
+        async def invoke_worker(instructions, *, review_only=False, log_prefix=None, phase_label=None,
+                                repair=False, repair_index=0, session_slot=None):
             nonlocal process, review_running
             log_prefix = log_prefix or runtime
             if not review_only and not preparing_data and access.get("verifiedPhones"):
                 instructions += """
 本批手机号已查重。qa-data-preparation.json 在准备结束后自动移除。正式执行用 qa_runtime.verified_phone(用例编号, index) 读取完整测试号码，index 取 test_data_register.json 中该用例 observed.行明细 的整数下标，逐行核对 masked。用临时 0600 文件或安全输入方式在 Computer Use 填写，立即清除临时文件，日志和报告仅显示脱敏值。不要因登记脱敏判阻塞，禁止猜测补全或临时换号。"""
             phase_name = phase_label or ("需求及用例评审" if review_only else "测试执行")
-            if runtime == "codex":
+            stage = stage_config.invocation_stage(
+                review_only=review_only,
+                preparing_data=preparing_data,
+                suite=job["suite"],
+                repair=repair,
+            )
+            policy = stage_config.get(stage)
+            selected_model = policy.resolved_model(config.get("code"))
+            selected_effort = policy.resolved_effort(config.get("effort"))
+            batch_id = task["id"] if task else 0
+            events_path = root / f"{log_prefix}-events.jsonl"
+            runner_mode = "cli"
+            fallback_reason = ""
+            audit_usage = usage.unknown()
+            audit_result = "failed"
+            audit_error = ""
+            exit_code = None
+            outcome = None
+            audit_id = stage_audit.try_begin(
+                self.store,
+                ticket_id=job["id"],
+                batch_id=batch_id,
+                lease=lease,
+                stage=stage,
+                provider=engine,
+                model=selected_model,
+                effort=selected_effort,
+                token_budget=policy.token_budget,
+                metadata={
+                    "runtime": runtime,
+                    "logPrefix": log_prefix,
+                    "phase": phase_name,
+                    "runnerMode": runner_mode,
+                    "reviewOnly": review_only,
+                    "preparingData": preparing_data,
+                    "repair": repair,
+                    "repairIndex": repair_index,
+                    "suite": job["suite"],
+                    "pageDriver": config.get("pageDriver"),
+                },
+            )
+            try:
                 permission_args = ["-s", "workspace-write"] if review_only else execution_permissions
                 shell_settings = []
-                if not review_only and preparing_data and sys.platform == "darwin":
+                if runtime == "codex" and not review_only and preparing_data and sys.platform == "darwin":
                     if self.review_supported:
                         permission_args = ["--approve-for-me"]
-                    # A direct default Playwright launch must not attempt to start the cached browser.
                     cache = json.dumps(str(root / ".unmanaged-playwright"), ensure_ascii=False)
                     shell_settings = ["-c", f"shell_environment_policy.set.PLAYWRIGHT_BROWSERS_PATH={cache}"]
-                args = [self.binary, "exec", *model_args, "--json", "--output-last-message",
-                        str(root / f"{log_prefix}-final.txt"), "--skip-git-repo-check", *permission_args,
-                        "-c", "sandbox_workspace_write.network_access=true",
-                        *shell_settings, "-C", str(root), "-"]
-                stdin = instructions.encode()
-            else:
-                # Keep business inputs off the process command line.
-                filename = f"{log_prefix}-instructions.md"
-                (root / filename).write_text(instructions, encoding="utf-8")
-                args = zcode_runtime.command(self.zcode, root, f"请读取本目录 {filename} 并执行本单任务。",
-                                             review_only, job["kind"] not in ("api", "stress"), page_driver=config["pageDriver"])
-                stdin = None
-            with (
-                redact.log(root / f"{log_prefix}-events.jsonl") as out,
-                redact.log(root / f"{log_prefix}-stderr.log") as err,
-            ):
-                spawn = asyncio.create_task(asyncio.create_subprocess_exec(
-                    *cli_process.command(args[0], args[1:]),
-                    cwd=root,
-                    env=child_env,
-                    stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
-                    stdout=out,
-                    stderr=err,
-                    start_new_session=True,
-                ))
-                try:
-                    process = await asyncio.shield(spawn)
-                except asyncio.CancelledError:
-                    process = await spawn
-                    raise
+                app_server_permissions = (
+                    runner_session.permission_mapping(permission_args, policy)
+                    if runtime == "codex"
+                    else None
+                )
+                slot = session_slot if isinstance(session_slot, dict) else {}
+                existing_session = slot.get("session")
+                if repair:
+                    if not stage_config.repair_turn_enabled():
+                        raise runner_session.ExecutionError("测试数据修复回合未启用。")
+                    if runtime != "codex" or existing_session is None:
+                        raise runner_session.ExecutionError("没有可复用的 Codex 线程，禁止回退 CLI 修复。")
+                    uses_app_server = True
+                else:
+                    uses_app_server = bool(
+                        runtime == "codex"
+                        and stage == "data_prepare"
+                        and preparing_data
+                        and stage_config.app_server_enabled()
+                        and app_server_permissions is not None
+                    )
+                if uses_app_server:
+                    runner_mode = "app_server"
                 if not review_only:
                     if execution_stop:
                         raise requirement_qa.ExecutionBlocked(execution_stop)
                     check_running_review()
-                if not self.store.pulse(
-                    job["id"],
-                    lease,
-                    f"已启动{phase_name} {config.get('agentName', '自动化测试 Agent')} · {runtime} · "
-                    f"{config.get('code') or 'CLI 默认模型'} · {config.get('skillName') or 'a-e2e-test-workflow'}",
-                ):
+                agent_label = config.get("agentName", "自动化测试 Agent")
+                model_label = selected_model or "CLI 默认模型"
+                skill_label = config.get("skillName") or "a-e2e-test-workflow"
+                pulse_text = f"已启动{phase_name} {agent_label} · {runtime} · {model_label} · {skill_label}"
+                if not self.store.pulse(job["id"], lease, pulse_text):
                     raise requirement_qa.ExecutionBlocked("本次执行已停止。")
                 review_running = review_only
                 try:
-                    await asyncio.wait_for(process.communicate(stdin), 7200)
+                    if uses_app_server:
+                        app_arguments = stage_app_server_arguments(
+                            policy,
+                            model_args,
+                            ["-c", "sandbox_workspace_write.network_access=true", *shell_settings],
+                        )
+                        def bind_process(value):
+                            nonlocal process
+                            process = value
+                        session = existing_session
+                        if not repair:
+                            session = runner_session.Session(
+                                binary=self.binary,
+                                workspace=root,
+                                permissions=app_server_permissions,
+                                env=child_env,
+                                arguments=app_arguments,
+                                events_path=events_path,
+                                redact=redact,
+                                model=selected_model,
+                                model_provider=f"qa_{engine}" if engine in providers.SERVICES else None,
+                                on_process=bind_process,
+                            )
+                            slot["session"] = session
+                        try:
+                            outcome = await session.turn(
+                                instructions,
+                                hard_timeout=policy.hard_timeout_seconds,
+                                model=selected_model,
+                                effort=selected_effort,
+                                approval_policy=policy.approval_policy,
+                                sandbox=policy.sandbox,
+                            )
+                        except runner_session.FallbackToCli as exc:
+                            if repair:
+                                raise runner_session.ExecutionError(
+                                    "修复回合连接失败，禁止回退 CLI 或自动重跑。"
+                                ) from exc
+                            await session.close()
+                            if slot.get("session") is session:
+                                slot.pop("session", None)
+                            runner_mode = "cli"
+                            fallback_reason = str(exc)[:300]
+                        else:
+                            process = outcome.process
+                            audit_usage = outcome.usage
+                    if not uses_app_server or runner_mode == "cli":
+                        if runtime == "codex":
+                            args = [self.binary, "exec", *stage_model_arguments(policy, model_args),
+                                    "--json", "--output-last-message",
+                                    str(root / f"{log_prefix}-final.txt"), "--skip-git-repo-check", *permission_args,
+                                    "-c", "sandbox_workspace_write.network_access=true",
+                                    *shell_settings, "-C", str(root), "-"]
+                            stdin = instructions.encode()
+                        else:
+                            filename = f"{log_prefix}-instructions.md"
+                            (root / filename).write_text(instructions, encoding="utf-8")
+                            args = zcode_runtime.command(self.zcode, root, f"请读取本目录 {filename} 并执行本单任务。",
+                                                         review_only, job["kind"] not in ("api", "stress"), page_driver=config["pageDriver"])
+                            stdin = None
+                        with (
+                            redact.log(events_path) as out,
+                            redact.log(root / f"{log_prefix}-stderr.log") as err,
+                        ):
+                            spawn = asyncio.create_task(asyncio.create_subprocess_exec(
+                                *cli_process.command(args[0], args[1:]),
+                                cwd=root,
+                                env=child_env,
+                                stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
+                                stdout=out,
+                                stderr=err,
+                                start_new_session=True,
+                            ))
+                            try:
+                                process = await asyncio.shield(spawn)
+                            except asyncio.CancelledError:
+                                process = await spawn
+                                raise
+                            try:
+                                await asyncio.wait_for(
+                                    process.communicate(stdin), policy.hard_timeout_seconds,
+                                )
+                            except asyncio.TimeoutError:
+                                if process and process.returncode is None:
+                                    await app_server.terminate(process)
+                                raise
+                    exit_code = outcome.returncode if outcome is not None else getattr(process, "returncode", None)
+                    if outcome is not None:
+                        audit_result = "passed" if outcome.status == "completed" else "failed"
+                        if audit_result != "passed":
+                            audit_error = "TURN_" + (outcome.status or "UNKNOWN").upper()
+                    else:
+                        audit_result = "passed" if exit_code == 0 else "failed"
+                        if audit_result != "passed":
+                            audit_error = "EXIT_" + str(exit_code if exit_code is not None else "UNKNOWN")
                 finally:
                     review_running = False
                 if review_stop:
                     raise requirement_qa.ExecutionBlocked(review_stop)
+            except asyncio.CancelledError:
+                audit_result = "cancelled"
+                audit_error = "CANCELLED"
+                raise
+            except runner_session.TurnStateUncertain as exc:
+                audit_result = "failed"
+                audit_error = "TURN_STATE_UNCERTAIN"
+                raise exc
+            except runner_session.ExecutionError as exc:
+                audit_result = "failed"
+                audit_error = "TURN_EXECUTION_FAILED"
+                raise exc
+            except requirement_qa.ExecutionBlocked as exc:
+                audit_result = "blocked"
+                audit_error = "EXECUTION_BLOCKED"
+                raise exc
+            except asyncio.TimeoutError as exc:
+                audit_result = "failed"
+                audit_error = "STAGE_TIMEOUT"
+                raise exc
+            except Exception as exc:
+                audit_result = "failed"
+                audit_error = type(exc).__name__.upper()
+                raise
+            finally:
+                if audit_usage.get("status") == "unknown" and outcome is None:
+                    audit_usage = usage.read_events(events_path)
+                audit_metadata = {
+                    "repair": repair,
+                    "repairIndex": repair_index,
+                    "runnerMode": runner_mode,
+                    "fallbackReason": fallback_reason,
+                    "exitCode": exit_code if exit_code is not None else getattr(process, "returncode", None),
+                    "usageStatus": audit_usage.get("status", "unknown"),
+                    "budgetExceeded": usage.budget_exceeded(audit_usage, policy.token_budget),
+                }
+                if outcome is not None:
+                    audit_metadata.update(threadId=outcome.thread_id, turnId=outcome.turn_id)
+                stage_audit.try_finish(
+                    self.store,
+                    audit_id,
+                    result=audit_result,
+                    error_code=audit_error,
+                    usage=audit_usage,
+                    metadata=audit_metadata,
+                )
 
         def check_execution_stage():
             if execution_stop:
@@ -927,12 +1148,22 @@ class Runner:
                             f"qa_runtime.py prepare-login 同源登录地址 --account {login_index} 取得临时凭据。"
                             "按数据方案查询或补足测试样本，独立回查并脱敏登记。"
                         )
-                return await data_preparation.prepare(root, job, lease, self.store, data_scope, batch, plan, todo,
-                                                      invoke, check_execution_stage, redact, access=access,
-                                                      browser_guidance=browser_guidance,
-                                                      deferred=deferred_preparation if task and task["mode"] == "execute"
-                                                      and not task.get("preparationOnly") and not task.get("targetGroup") else None)
+                return await data_preparation.prepare(
+                    root, job, lease, self.store, data_scope, batch, plan, todo,
+                    invoke, check_execution_stage, redact, access=access,
+                    browser_guidance=browser_guidance,
+                    deferred=deferred_preparation if task and task["mode"] == "execute"
+                    and not task.get("preparationOnly") and not task.get("targetGroup") else None,
+                    can_repair=lambda: (
+                        stage_config.repair_turn_enabled()
+                        and preparation_session_slot.get("session") is not None
+                    ),
+                    max_repairs=stage_config.get("data_prepare").max_repairs,
+                )
             finally:
+                session = preparation_session_slot.pop("session", None)
+                if session is not None:
+                    await session.close()
                 access["testLogins"] = original_accounts
                 access["testEnvironments"] = original_envs
                 job.pop("preparationAccessHint", None)

@@ -41,7 +41,7 @@ from .runner import Runner, import_history, restore_review_confirmations
 from .store import Store, now, public
 from . import chat_execution, chat_executor, issue_evidence, overall_report, regression, ticket_chat
 from . import accounts, casework, casefiles, changes, data_preparation, defects, defect_analysis, environment_accounts, execution_reports, preflight, providers, quality, requirement_qa, review_preflight, roles, skill_library, skill_reports, submitters, workspace_read
-from . import ticket_drafts
+from . import ticket_drafts, stage_usage
 
 ROOT = Path(__file__).resolve().parents[1]
 Address = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
@@ -742,6 +742,24 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
     @api.get("/dashboard")
     def get_dashboard(request: Request):
         return workspace_read.dashboard(request.app.state.store)
+
+    @api.get("/stage-usage")
+    def get_stage_usage(
+        request: Request,
+        days: Annotated[int, Query(ge=1, le=3650)] = 30,
+    ):
+        return stage_usage.summary(request.app.state.store, days=days)
+
+    @api.get("/stage-usage/export.csv")
+    def export_stage_usage(
+        request: Request,
+        days: Annotated[int, Query(ge=1, le=3650)] = 30,
+    ):
+        return Response(
+            content=stage_usage.export_csv(request.app.state.store, days=days),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": "attachment; filename=stage-usage.csv"},
+        )
 
     async def chat_history(ticket_id, request, user, before, *, personal=False):
         chat = request.app.state.ticket_chat

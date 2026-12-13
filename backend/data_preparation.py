@@ -1,5 +1,6 @@
 """Check sample readiness before releasing an approved set of business tests."""
 
+import hashlib
 import json
 import re
 import secrets
@@ -415,9 +416,176 @@ def copy_preparation(batch, sources):
     return bindings
 
 
+READINESS_REPAIRABLE = frozenset({
+    "DATA_BINDING_MISSING",
+    "DATA_BINDING_MISSING_EVIDENCE",
+    "DATA_PHONE_DETAIL_MISSING",
+    "DATA_ABSENCE_UNVERIFIED",
+    "DATA_OWNERSHIP_MISSING",
+    "DATA_CROSS_TARGET_MISMATCH",
+    "DATA_REGISTER_INVALID",
+})
+READINESS_BLOCKED = frozenset({
+    "DATA_ENVIRONMENT_UNAVAILABLE",
+    "DATA_PREPARATION_BLOCKED",
+    "DATA_READINESS_FAILED",
+})
+REPAIR_FORBIDDEN = (
+    "fabricate_evidence",
+    "modify_frozen_manifest",
+    "change_business_key",
+    "bypass_platform_validation",
+    "retry_uncertain_turn",
+)
+ERROR_EXPECTATIONS = {
+    "DATA_BINDING_MISSING": (
+        "每个有数据依赖的用例都有一条与当前批次和目标环境匹配的登记",
+        "按已审数据方案补齐登记并引用真实回查证据",
+    ),
+    "DATA_BINDING_MISSING_EVIDENCE": (
+        "每个 binding 至少引用一份可核验的脱敏回查 JSON",
+        "重新回查并补齐记录、初始状态、业务标识或证据字段",
+    ),
+    "DATA_PHONE_DETAIL_MISSING": (
+        "手机号查重登记包含候选下标、脱敏值、匹配数和本轮姓名",
+        "按本批 phone_candidates 重新查重，只补写受影响用例的行明细",
+    ),
+    "DATA_ABSENCE_UNVERIFIED": (
+        "不存在场景必须登记 matches=0 和本轮唯一查询值",
+        "重新执行同一条件的唯一性查重并补写真实结果",
+    ),
+    "DATA_OWNERSHIP_MISSING": (
+        "create 或 created 的数据必须 owned_by_run=true",
+        "确认记录为本轮专用创建，不能把共享记录登记为本轮专属",
+    ),
+    "DATA_CROSS_TARGET_MISMATCH": (
+        "同一数据键在各终端引用同一业务标识",
+        "重新核对跨端记录并修正实际业务 ID 或回查证据",
+    ),
+    "DATA_REGISTER_INVALID": (
+        "测试数据登记符合当前批次、环境和已审数据方案",
+        "删除未要求或跨批次条目，并修正受影响条目的字段",
+    ),
+    "DATA_ENVIRONMENT_UNAVAILABLE": (
+        "所需测试终端、账号和入口当前可用",
+        "补齐环境、入口、账号或权限后由人工重新发起准备",
+    ),
+    "DATA_PREPARATION_BLOCKED": (
+        "准备所需的授权、登录或业务入口可用",
+        "补齐授权、登录或业务入口后由人工决定是否继续",
+    ),
+    "DATA_READINESS_FAILED": (
+        "测试数据准备产物通过平台统一 readiness 校验",
+        "人工核对未分类错误，不自动重试或修复",
+    ),
+}
+
+
+def classify_readiness_error(reason) -> tuple[str, str]:
+    """Return a stable error code and display text for a readiness reason."""
+    explicit = getattr(reason, "readiness_code", None)
+    text = str(getattr(reason, "message", reason) or "")
+    if explicit in READINESS_REPAIRABLE | READINESS_BLOCKED:
+        return explicit, text
+    if "跨端记录并非同一业务标识" in text:
+        return "DATA_CROSS_TARGET_MISMATCH", text
+    if "未核验唯一标识尚不存在" in text:
+        return "DATA_ABSENCE_UNVERIFIED", text
+    if "未确认为本轮专用数据" in text:
+        return "DATA_OWNERSHIP_MISSING", text
+    if "手机号未能匹配本批的查重登记" in text:
+        return "DATA_PHONE_DETAIL_MISSING", text
+    if "记录、初始状态或回查证据不完整" in text:
+        return "DATA_BINDING_MISSING_EVIDENCE", text
+    if "缺少所需测试终端" in text or "环境不可用" in text or "目标环境不可用" in text:
+        return "DATA_ENVIRONMENT_UNAVAILABLE", text
+    if any(marker in text for marker in (
+        "无权限", "权限不足", "未授权", "缺少入口", "无入口", "登录失败",
+        "认证失败", "凭据不可用", "账号不可用", "准备已阻塞",
+    )):
+        return "DATA_PREPARATION_BLOCKED", text
+    if ("缺少匹配目标环境的数据登记" in text
+            or "当前批次缺少数据登记" in text
+            or "缺少数据登记" in text):
+        return "DATA_BINDING_MISSING", text
+    if any(marker in text for marker in (
+        "数据登记含用例未要求的数据键", "当前批次以外的环境", "数据登记格式",
+        "数据登记无效", "register",
+    )):
+        return "DATA_REGISTER_INVALID", text
+    return "DATA_READINESS_FAILED", text
+
+
+def readiness_error_packet(blocked, redact):
+    """Build the small, redacted packet sent back as the next turn."""
+    grouped = {}
+    repair_errors = set()
+    for case_id, reason in blocked.items():
+        code, text = classify_readiness_error(reason)
+        expected, hint = ERROR_EXPECTATIONS[code]
+        entry = grouped.setdefault(code, {
+            "code": code,
+            "scope": "case",
+            "case_ids": [],
+            "expected": expected,
+            "actual": [],
+            "repair_hint": hint,
+            "forbidden": list(REPAIR_FORBIDDEN),
+        })
+        entry["case_ids"].append(case_id)
+        entry["actual"].append(f"{case_id}: {text}"[:1200])
+        if code in READINESS_REPAIRABLE:
+            repair_errors.add(case_id)
+    errors = []
+    for entry in grouped.values():
+        entry["case_ids"] = sorted(entry["case_ids"])
+        entry["actual"] = "\n".join(entry["actual"])
+        errors.append(entry)
+    packet = {
+        "version": 1,
+        "errors": sorted(errors, key=lambda item: item["code"]),
+        "repairable_case_ids": sorted(repair_errors),
+    }
+    return redact.fields(packet), repair_errors
+
+
+def binding_snapshot(batch, ready):
+    """Freeze identities and proof contents already verified before a repair."""
+    fields = (
+        "key", "environment_id", "method", "record_id", "business_key",
+        "observed", "matches", "owned_by_run", "cleanup_result",
+    )
+    result = {}
+    for case_id, bindings in ready.items():
+        rows = []
+        for binding in bindings:
+            evidence = []
+            for relative in binding.get("evidence", []):
+                digest = None
+                try:
+                    candidate = (batch / relative).resolve(strict=True)
+                    if candidate.is_relative_to(batch.resolve()) and candidate.is_file():
+                        digest = hashlib.sha256(candidate.read_bytes()).hexdigest()
+                except (OSError, RuntimeError, ValueError):
+                    digest = None
+                evidence.append({"path": relative, "sha256": digest})
+            rows.append({
+                "binding": {field: binding.get(field) for field in fields},
+                "evidence": evidence,
+            })
+        result[case_id] = sorted(
+            rows,
+            key=lambda item: (
+                str(item["binding"].get("key")),
+                str(item["binding"].get("environment_id")),
+            ),
+        )
+    return result
+
+
 async def prepare(root, job, lease, store, scope, batch, manifest, definitions, invoke, check, redact, *,
-                  access=None, browser_guidance="", deferred=None):
-    """Use an isolated preparation invocation and release only verified samples."""
+                  access=None, browser_guidance="", deferred=None, can_repair=None, max_repairs=0):
+    """Use one preparation session and turn readiness failures into bounded repairs."""
     cases = preparation_cases(scope, definitions)
     if not cases:
         return [], {}
@@ -456,6 +624,7 @@ async def prepare(root, job, lease, store, scope, batch, manifest, definitions, 
     original = casefiles.read_doc(root, result_file) if result_file.exists() else None
     relative = batch.relative_to(root).as_posix()
     request = root / "qa-data-preparation.json"
+    error_packet_path = root / "data-readiness-errors.json"
     check()
     with quality.transaction(store) as db:
         tid = job["id"]
@@ -492,32 +661,90 @@ select 只查找，absent 只查重。保留本轮标记，按实际记录 ID �
 只准备前置条件。用例正文要验证的动作留给执行阶段。不要生成或改写正式用例结果、启动回归或生成报告。
 {test_data.EXECUTION}
 """
+    attempts = 0
+    frozen_bindings = {}
+    limit = max(0, int(max_repairs))
+
+    def verify_frozen_files():
+        if batch.resolve() != root.resolve() / relative:
+            raise ExecutionBlocked("测试数据准备阶段更改了批次目录。")
+        current_result = casefiles.read_doc(root, result_file) if result_file.exists() else None
+        changed_result = current_result != original
+        if changed_result:
+            if original is None:
+                result_file.unlink(missing_ok=True)
+            else:
+                test_data.write_json(result_file, original)
+        if (changed_result or casefiles.read_doc(root, batch / "execution_manifest.json") != manifest
+                or casefiles.read_doc(root, root / test_data.CONTEXT) != scope):
+            raise ExecutionBlocked("测试数据准备阶段更改了冻结的清单、数据方案或业务结果。")
+
+    def verify_repair_scope(ready):
+        if not frozen_bindings:
+            return
+        current = binding_snapshot(batch, ready)
+        for case_id, expected in frozen_bindings.items():
+            if current.get(case_id) != expected:
+                raise ExecutionBlocked("测试数据准备修复修改了已核验就绪的数据、业务标识或证据。")
+
     try:
-        await invoke(instructions, log_prefix=f"{run}-data", phase_label="测试数据准备")
+        await invoke(
+            instructions,
+            log_prefix=f"{run}-data",
+            phase_label="测试数据准备",
+            repair=False,
+            repair_index=0,
+        )
+        verify_frozen_files()
+        check()
+        while True:
+            ready, blocked = test_data.readiness(batch, manifest, scope, all_cases)
+            if access is not None and candidates:
+                access["verifiedPhones"] = filter_unverified_phones(scope, candidates, ready, blocked)
+            verify_repair_scope(ready)
+            if not blocked:
+                break
+            packet, repairable = readiness_error_packet(blocked, redact)
+            can_retry = (
+                bool(repairable)
+                and attempts < limit
+                and can_repair is not None
+                and bool(can_repair())
+            )
+            if not can_retry:
+                break
+            frozen_bindings.update(binding_snapshot(batch, ready))
+            test_data.write_json(error_packet_path, packet)
+            case_ids = "、".join(sorted(repairable))
+            repair_packet = json.dumps(packet, ensure_ascii=False, indent=2)
+            repair_instructions = f"""
+这是在同一个 Codex thread 中执行的「测试数据准备修复」回合，不是重新开始准备阶段。
+只处理下列受影响用例：{case_ids}。读取本目录 {error_packet_path.name}，逐项修复后重新自检。
+禁止重做整个阶段、重复创建已就绪样本或改写其他用例。已核验就绪 binding 的 business_key、record_id、observed 和证据内容必须保持原样。
+只能修改当前批次 {relative}/{test_data.REGISTER} 及受影响条目引用的真实回查证据；不得修改 execution_manifest.json、qa-test-data.json、execution_result.json 或已审数据方案。
+不得伪造证据、绕过平台校验或在状态不确定时重试。环境、权限、登录或入口不可用时保留阻塞，不要猜测。
+结构化错误包：
+{repair_packet}
+"""
+            attempts += 1
+            await invoke(
+                repair_instructions,
+                log_prefix=f"{run}-data-repair-{attempts}",
+                phase_label=f"测试数据修复 #{attempts}",
+                repair=True,
+                repair_index=attempts,
+            )
+            verify_frozen_files()
+            check()
+        blocked = redact.fields(blocked)
+        publish(store, job, lease, all_cases, ready, blocked)
+        return [
+            {"case_id": code, "status": "阻塞", "reason": f"测试数据准备未通过：{reason}", "data_blocked": True}
+            for code, reason in blocked.items()
+        ], ready
     finally:
         request.unlink(missing_ok=True)
-    if batch.resolve() != root.resolve() / relative:
-        raise ExecutionBlocked("测试数据准备阶段更改了批次目录。")
-    changed_result = (casefiles.read_doc(root, result_file) if result_file.exists() else None) != original
-    if changed_result:
-        if original is None:
-            result_file.unlink(missing_ok=True)
-        else:
-            test_data.write_json(result_file, original)
-    if (changed_result or casefiles.read_doc(root, batch / "execution_manifest.json") != manifest
-            or casefiles.read_doc(root, root / test_data.CONTEXT) != scope):
-        raise ExecutionBlocked("测试数据准备阶段更改了冻结的清单、数据方案或业务结果。")
-    check()
-    ready, blocked = test_data.readiness(batch, manifest, scope, all_cases)
-    if access is not None and candidates:
-        access["verifiedPhones"] = filter_unverified_phones(scope, candidates, ready, blocked)
-    blocked = redact.fields(blocked)
-    publish(store, job, lease, all_cases, ready, blocked)
-    return [
-        {"case_id": code, "status": "阻塞", "reason": f"测试数据准备未通过：{reason}", "data_blocked": True}
-        for code, reason in blocked.items()
-    ], ready
-
+        error_packet_path.unlink(missing_ok=True)
 
 def check_frozen(batch, manifest, scope, ready):
     """Keep the pre-execution data identity and proof stable during business execution."""
