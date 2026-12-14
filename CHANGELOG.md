@@ -2,6 +2,8 @@
 
 ## 2026-12-14
 
+- **测试数据复用第一期**。用例评审可填写数据集标识、应匹配条数和同批次只读共享。团队执行器对同批明确允许共享且数据方案一致的用例只准备一次，生成可追溯至原始回查的逐条登记。不同筛选范围各自对账，允许补建的批量数据核对已有数量、新增差额及结果总数。内置 Computer Use 与 Playwright Skill 增补批量核验和续跑规则。示例工作区支持编辑相同字段和显示模拟数量。82 项专项测试及前端构建通过，QA-0003 三条边界用例已离线验证配置。本次提交用于 5186 局域网发布，实际版本与启动校验写入发布历史。真实 CRM 批次尚未执行。
+
 - **提测单 Token 明细与执行保护**。团队工作区的超级管理员可从 Token 使用看板按提测单查看累计用量、未知调用、耗时与预算触限，筛选同步到阶段、模型、分组、最近调用和 CSV。分组按已上报的计划条次计算单条 Token。回合取消或异常时关闭会话。用量总数未知时，默认在 600 秒或 80 次工具调用后暂停，可用 CHUANGLIAN_UNKNOWN_SECONDS 和 CHUANGLIAN_UNKNOWN_TOOLS 调整。审计故障记日志，本轮内存继续累计已知用量，重启后只能恢复已写入的数据。
 - **Skill 适配**。团队与示例工作区同步上传提示与声明检查。SKILL.md 顶层 run_mode 支持 managed、hybrid（默认）、skill。stage_skills 可将 review、independent、data_prepare、repair、smoke、regression 映射到同包子目录的 SKILL.md。自定义包可声明 capabilities.session_reuse 和 partial_repair，按执行权限复用 Codex 会话。output.testcase 设为 xlsx 可从首表中文字段转换新设计，已有 JSON 优先。JUnit 和 pytest-playwright 证据仍需逐条 JSON 结果。示例工作区只模拟上传，真实用量仅团队工作区提供。148 项测试和前端构建通过，模拟 600 条按 10 条分组共 60 次，实际降耗待采样。本地 5186 已重启并核对首页资源和未登录接口权限，未部署线上。
 

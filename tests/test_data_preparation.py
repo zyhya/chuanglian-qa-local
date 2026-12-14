@@ -104,6 +104,78 @@ class PreparationHarness:
         )
 
 
+def dataset_requirement(count, **overrides):
+    return {
+        "key": "leads", "mode": "select", "condition": "隔离校区按批次标签筛选",
+        "prepare": "用获准角色查询线索", "locate": "按批次标签筛选",
+        "cleanup": "无需清理", "check_fields": ["结果总数"],
+        "dataset": "crm-export-boundary", "expected_count": count,
+        "share_read_only": True,
+    } | overrides
+
+
+@pytest.mark.anyio
+async def test_shared_datasets_prepare_each_distinct_filter_and_copy_verified_binding(tmp_path, monkeypatch):
+    real_readiness = test_data.readiness
+    base = dataset_requirement(10000)
+    plans = {"C1": [base], "C2": [base.copy()], "C3": [dataset_requirement(10001)]}
+    definitions = [{"用例编号": code, "用例标题": code} for code in plans]
+    harness = PreparationHarness(tmp_path, monkeypatch, [], definitions=definitions)
+    monkeypatch.setattr(test_data, "readiness", real_readiness)
+    harness.scope["plans"] = plans
+    test_data.write_json(tmp_path / test_data.CONTEXT, harness.scope)
+
+    async def prepare_data(*args, **kwargs):
+        request = test_data.read_json(tmp_path, "qa-data-preparation.json")
+        assert set(request["cases"]) == {"C1", "C3"}
+        assert [row["expected_count"] for row in request["datasets"]["crm-export-boundary"]] == [10000, 10001]
+        binding = ready_binding("C1", record_id="export-a") | {
+            "key": "leads", "method": "located", "status": "ready",
+            "observed": {"结果总数": 10000}, "evidence": ["lookup.json"],
+        }
+        test_data.write_json(harness.batch / "lookup.json", binding | {
+            "target_key": "target-1", "source": "隔离校区线索列表", "checked_at": "2026-12-14T11:00:00+08:00",
+        })
+        test_data.write_json(harness.batch / test_data.REGISTER,
+                             test_data.register(harness.project, harness.run, harness.scope, [binding]))
+
+    blocked, ready = await harness.prepare(invoke=prepare_data)
+    assert [row["case_id"] for row in blocked] == ["C3"]
+    assert ready["C1"][0]["record_id"] == ready["C2"][0]["record_id"]
+    derived = test_data.read_json(harness.batch, ready["C2"][0]["evidence"][0])
+    assert derived["shared_from_case"] == "C1"
+    assert derived["shared_from_evidence"] == "lookup.json"
+
+
+def test_bulk_preparation_requires_verified_count_and_only_the_shortfall():
+    requirement = dataset_requirement(10000, mode="select_or_create", share_read_only=False,
+                                      fallback_create="批量导入到隔离校区")
+    test_data.plan([requirement])
+    binding = ready_binding("C1", record_id="export-a") | {
+        "key": "leads", "method": "created", "status": "ready", "owned_by_run": True,
+        "observed": {"结果总数": 10000, "已核验已有数量": 9980, "本轮新增数量": 20},
+        "evidence": ["proof.json"],
+    }
+    environments = [{"id": 1, "terminal": "web"}]
+    assert test_data.checked_bindings([requirement], [binding], environments, lambda b: True)
+    for fields in [{"结果总数": 10001}, {"已核验已有数量": None}, {"本轮新增数量": 10000}]:
+        invalid = binding | {"observed": binding["observed"] | fields}
+        with pytest.raises(ValueError):
+            test_data.checked_bindings([requirement], [invalid], environments, lambda b: True)
+
+
+def test_shared_preparation_keeps_case_specific_notes_and_mutable_data_separate():
+    base = dataset_requirement(10000)
+    plans = {
+        "C1": [base],
+        "C2": [base],
+        "C3": [base],
+        "C4": [base | {"share_read_only": False}],
+        "C5": [base | {"prepare": "以另一角色查询"}],
+    }
+    assert data_preparation.shared_preparation_cases(plans, plans, {"C3": "指定隔离校区"}) == {"C2": "C1"}
+
+
 @pytest.mark.anyio
 async def test_prepare_passes_without_repair_when_readiness_is_clean(tmp_path, monkeypatch):
     binding = ready_binding("C1")

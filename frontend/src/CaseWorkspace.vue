@@ -284,6 +284,9 @@ function show(v: unknown): string {
 function dataPlanText(value: unknown) {
   if (!Array.isArray(value) || !value.length) return "";
   return (value as DataRequirement[]).map(item => [item.key, dataPlanModes[item.mode], item.condition,
+    ...(item.dataset ? [`数据集 ${item.dataset}`] : []),
+    ...(item.expected_count ? [`应匹配 ${item.expected_count} 条`] : []),
+    ...(item.share_read_only ? ["同批次只读共享"] : []),
     `准备 ${item.prepare}`, ...(item.mode === "select_or_create" ? [`备用创建 ${item.fallback_create}`] : []),
     `定位 ${item.locate}`, `核对 ${item.check_fields.join("、")}`, `清理 ${item.cleanup}`].join(" · ")).join("\n");
 }

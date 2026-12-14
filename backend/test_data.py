@@ -27,10 +27,13 @@ BLOCK_REASON = """逐条写给需要补资料的同事看。阻塞的 reason 用
 
 DESIGN = """每个新写或修订的用例在 JSON 填写「测试数据方案」数组。无业务数据依赖时写 []。
 每个数据项包含 key（用例内唯一的字母开头标识）、mode（create 本轮专用、select 按条件查找、select_or_create 优先查找、absent 验证尚不存在）、condition（目标初始条件）、prepare（授权入口及准备步骤）、locate（稳定定位条件和排序）、check_fields（初始状态字段数组）、cleanup（结束后清理或恢复方法）。select_or_create 须另写 fallback_create，明确可创建专用记录的授权角色、真实入口、输入和步骤。跨端时填写 terminals 数组（例如 ["admin","student"]），未写时使用本轮第一个环境。
+同一套只读数据可在各用例的 select 数据项中填写相同 dataset（如 crm-export-boundary）及 share_read_only=true。确认这些用例全程不改变或清理共享样本，并写明一致的角色、筛选条件和核验方法。批量数据可填 expected_count（精确条数），并在 check_fields 中包含「结果总数」。同一数据集的不同筛选范围分别核验。
 用例正文与数据选择遵循当前绑定的 Skill。内部数据键只在结构化方案及执行登记中使用。"""
 
 EXECUTION = """开始每条业务操作前读取根目录 qa-test-data.json 的目标环境和已评审数据方案。平台提供就绪用例清单时，只执行列出的编号，使用已回查并冻结的绑定。临执行时复核容易变化的初始条件。按当前环境准备，使用批次和用例号标记本轮专用数据。查找或写入后按本轮实际业务 ID 独立回查字段。创建请求超时先查同一测试标记再决定是否重试。select_or_create 仅在没有合格样本且能满足已评审 fallback_create 的权限、入口和范围时创建专用数据。
 先只准备本批冒烟清单内有数据依赖的用例。冒烟全部通过并完成对账后，再准备完整回归中仍需执行的用例，已通过的冒烟绑定随证据带入。
+对带 expected_count 的数据集，先用已审入口核验已有的合格数量。只读查询不得造数。仅在已审方案明确允许批量创建时，使用批量导入或脚本补齐差额。计数失败不能按零条处理。中断后先按数据集标记核对成功数量，再计算剩余差额。模型只读取数量、筛选键及少量脱敏样本。全量校验和逐行导出对账由程序处理。
+在 observed 中以整数填写「结果总数」。对带 expected_count 的 select_or_create，再填写「已核验已有数量」和「本轮新增数量」。记录可重复定位的筛选键及实际集合标识，保留真实回查证据。
 在当前 execution_manifest.json 同目录原子维护 test_data_register.json，字段 schema_version=2、project_id、run_id（与清单相同）、target_key（来自 qa-test-data.json）和 bindings 数组。每条 binding 填 case_id、key、environment_id、status=ready、method（created/located/revalidated/checked_absent）、record_id（实际 ID；不存在场景填本轮唯一查询值）、business_key（跨端保持同一业务标识）、observed（实际核对字段与值）、evidence（批次内相对路径数组）。create 需 owned_by_run=true，absent 需 matches=0。每条登记的 evidence 至少引用一份数据回查 JSON，包含 target_key、case_id、key、environment_id、record_id、business_key、observed（与登记相同），以及记录实际查询入口的 source、核对时间 checked_at。账号、凭据不写进登记。跨端同一数据键每端独立登记和回查。清理仅依该用例的授权步骤进行并填写 cleanup_result。
 有数据依赖的实测结果填写 data_refs，逐项写入该次实际操作使用的 key、environment_id、record_id。对账前运行 python3 qa_test_data.py reports/<项目ID>/<run_id>/execution_manifest.json。核验报出数据缺口时将对应条目回传为阻塞并记录原因，冒烟含阻塞时按原门禁处理。
 同环境继续时，previous_test_data_register.json 只用于识别未完成用例的候选数据，重新回查后才能登记本轮结果。其它环境和历史报告里的 ID 不直接用于执行。已完成行和证据保持原样。既有用例若有可复用的自然语言准备方法，可在登记的 legacy_plans[用例编号] 提供等价的结构化方案，不改冻结用例。旧用例若只有失效的固定记录，或者无法获得具备条件的数据，标记该条阻塞并写明需修订数据方案、缺少的条件、入口或权限。独立用例照常执行。""" + "\n" + BLOCK_REASON
@@ -67,6 +70,21 @@ def plan(value):
             raise ValueError(f"数据 {key} 至少需要一个执行前核对字段")
         if "terminals" in item and not names(item["terminals"], allowed=TERMINALS, size=len(TERMINALS)):
             raise ValueError(f"数据 {key} 的适用终端无效")
+        if "dataset" in item and (
+            item["mode"] not in ("select", "select_or_create")
+            or not isinstance(item["dataset"], str) or not KEY.fullmatch(item["dataset"])
+        ):
+            raise ValueError(f"数据 {key} 的数据集标识无效")
+        if "share_read_only" in item and (
+            type(item["share_read_only"]) is not bool
+            or (item["share_read_only"] and (item["mode"] != "select" or not item.get("dataset")))
+        ):
+            raise ValueError(f"数据 {key} 须使用已有数据集才能声明只读共享")
+        if "expected_count" in item and (
+            not item.get("dataset") or type(item["expected_count"]) is not int
+            or item["expected_count"] < 1 or "结果总数" not in item["check_fields"]
+        ):
+            raise ValueError(f"数据 {key} 的目标条数须为正整数，并核对结果总数")
         seen.add(key)
     return value
 
@@ -151,6 +169,18 @@ def checked_bindings(requirements, rows, environments, evidence_check):
                 raise ValueError(f"数据 {key} 在环境 #{env_id} 的记录、初始状态或回查证据不完整")
             if mode == "absent" and (type(row.get("matches")) is not int or row["matches"] != 0):
                 raise ValueError(f"数据 {key} 在环境 #{env_id} 未核验唯一标识尚不存在")
+            if count := requirement.get("expected_count"):
+                observed = row["observed"]
+                actual = observed["结果总数"]
+                if type(actual) is not int or actual != count:
+                    raise ValueError(f"数据 {key} 未核验到预期的 {count} 条记录")
+                if mode == "select_or_create":
+                    existing = observed.get("已核验已有数量")
+                    created = observed.get("本轮新增数量")
+                    if (type(existing) is not int or not 0 <= existing <= count
+                            or type(created) is not int or created != count - existing
+                            or (created > 0 and row["method"] != "created")):
+                        raise ValueError(f"数据 {key} 的已有数量和本轮新增数量无法对账")
             if (mode == "create" or row["method"] == "created") and row.get("owned_by_run") is not True:
                 raise ValueError(f"数据 {key} 在环境 #{env_id} 未确认为本轮专用数据")
             business_keys.add(row["business_key"])

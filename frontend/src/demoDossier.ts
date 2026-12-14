@@ -308,7 +308,12 @@ function demoData(t: Ticket, definition: Case["definition"], run: string, outcom
     const key = `DEMO-${t.id}-${run}-${outcome.case_id}-${item.key}`;
     for (const env of selected) data_bindings.push({key: item.key, environment_id: env.id,
       record_id: `${key}-${env.id}`, business_key: key,
-      observed: Object.fromEntries(item.check_fields.map(field => [field, item.mode === "absent" ? "示例查询为空" : item.condition])),
+      observed: {
+        ...Object.fromEntries(item.check_fields.map(field => [field, item.mode === "absent" ? "示例查询为空" : item.condition])),
+        ...(item.expected_count ? {"结果总数": item.expected_count} : {}),
+        ...(item.expected_count && item.mode === "select_or_create"
+          ? {"已核验已有数量": item.expected_count, "本轮新增数量": 0} : {}),
+      },
       cleanup_result: item.mode === "create" ? "已模拟清理本轮记录" : undefined});
   }
   return {...outcome, data_bindings};

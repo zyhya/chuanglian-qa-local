@@ -15,6 +15,22 @@ function add() {
 function setFields(item: DataRequirement, event: Event) {
   item.check_fields = [...new Set((event.target as HTMLInputElement).value.split(/[,，、]/).map(v => v.trim()).filter(Boolean))];
 }
+
+function setDataset(item: DataRequirement, event: Event) {
+  item.dataset = (event.target as HTMLInputElement).value.trim() || undefined;
+  if (!item.dataset) {
+    item.expected_count = undefined;
+    item.share_read_only = undefined;
+  }
+}
+
+function setExpectedCount(item: DataRequirement, event: Event) {
+  const field = event.target as HTMLInputElement;
+  item.expected_count = field.value ? field.valueAsNumber : undefined;
+  if (item.expected_count && !item.check_fields.includes("结果总数")) {
+    item.check_fields = [...item.check_fields, "结果总数"];
+  }
+}
 </script>
 
 <template>
@@ -36,6 +52,20 @@ function setFields(item: DataRequirement, event: Event) {
       <label class="field">定位方法<textarea v-model.trim="item.locate" :readonly="readonly" required maxlength="1000" /></label>
       <label class="field">核对字段<input :value="item.check_fields.join('、')" :readonly="readonly" required placeholder="例如 课程名称、授课形式、发布状态" @change="setFields(item, $event)" /></label>
       <label class="field">清理或恢复<textarea v-model.trim="item.cleanup" :readonly="readonly" required maxlength="1000" /></label>
+      <div v-if="item.mode === 'select' || item.mode === 'select_or_create'" class="form-grid">
+        <label class="field">数据集标识
+          <input :value="item.dataset" :readonly="readonly" maxlength="64" pattern="[A-Za-z][A-Za-z0-9_\-]*"
+            placeholder="选填，例如 crm-export-boundary" @change="setDataset(item, $event)" />
+        </label>
+        <label v-if="item.dataset" class="field">应匹配条数
+          <input type="number" min="1" :value="item.expected_count" :readonly="readonly"
+            placeholder="选填，按筛选范围精确核验" @change="setExpectedCount(item, $event)" />
+        </label>
+      </div>
+      <div v-if="item.mode === 'select' && item.dataset" class="data-terminals">
+        <label><input v-model="item.share_read_only" type="checkbox" :disabled="readonly" />同批次只读共享</label>
+        <small>勾选前确认用例全程不修改或清理共享样本。</small>
+      </div>
       <div class="data-terminals" role="group" aria-label="适用终端">
         <small>指定终端（默认使用本轮第一个环境）</small>
         <label v-for="(label, key) in terminalNames" :key="key">

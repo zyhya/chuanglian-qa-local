@@ -6,6 +6,7 @@ export const dataPlanModes = { create: "创建专用数据", select: "按条件�
 export type DataRequirement = {
   key: string; mode: keyof typeof dataPlanModes; condition: string; prepare: string;
   locate: string; check_fields: string[]; cleanup: string; terminals?: string[]; fallback_create?: string;
+  dataset?: string; expected_count?: number; share_read_only?: boolean;
 };
 export type DataBinding = {
   key: string; environment_id: number; record_id: string; business_key: string;

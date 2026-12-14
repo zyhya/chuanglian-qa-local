@@ -140,10 +140,12 @@ async function act(action: "edit" | "revise" | "resume") {
       throw Error("请填写编号、标题、步骤、预期结果及验收依据");
     const draft = editor.value;
     if (action === "edit" && draft?.["测试数据方案"]) {
-      draft["测试数据方案"] = draft["测试数据方案"].map(({ terminals, fallback_create, ...item }: import("./casework").DataRequirement) => ({
+      draft["测试数据方案"] = draft["测试数据方案"].map(({ terminals, fallback_create, dataset, expected_count, share_read_only, ...item }: import("./casework").DataRequirement) => ({
         ...item,
         ...(terminals?.length ? { terminals } : {}),
         ...(item.mode === "select_or_create" ? { fallback_create } : {}),
+        ...(dataset && (item.mode === "select" || item.mode === "select_or_create") ? { dataset, expected_count } : {}),
+        ...(dataset && item.mode === "select" && share_read_only ? { share_read_only } : {}),
       }));
     }
     const rows =
