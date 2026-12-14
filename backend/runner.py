@@ -11,7 +11,7 @@ import tempfile
 from contextlib import ExitStack, closing, suppress
 from pathlib import Path
 
-from . import app_server, cli_process, data_preparation, feishu_prototype, preparation_browser, runner_session, smoke_design, stage_audit, stage_config, test_data, usage
+from . import execution_guard, app_server, cli_process, data_preparation, feishu_prototype, preparation_browser, runner_session, smoke_design, stage_audit, stage_config, test_data, usage
 from uuid import uuid4
 
 from .store import Store, now
@@ -175,6 +175,10 @@ def restore_review_confirmations(store):
                 }:
                     continue
                 coverage_audit.validate(contract, audit, rows, root)
+                if contract.get("independent_review") and coverage_audit.independent_gaps(
+                    contract, rows, read_json(root, artifacts / "independent_review.json")
+                ):
+                    continue
                 if contract.get("impact_context") is not None:
                     impact.validate(contract["impact_context"], read_json(root, artifacts / "impact_analysis.json"), rows)
             except (OSError, ValueError, TypeError, KeyError):
@@ -554,7 +558,8 @@ class Runner:
         # All original attachments must still match, including any newly added sources.
         index = "inputs/product-replies/previous-questions.json"
         def sources(snapshot):
-            return {f["path"]: f["sha256"] for f in snapshot["source_files"] if f["path"] != index}
+            return {Path(f["path"]).as_posix(): f["sha256"] for f in snapshot["source_files"]
+                    if Path(f["path"]).as_posix() != index}
         if sources(contract) != sources(current_contract):
             return None
         published = read_json(root, root / index)
@@ -569,11 +574,15 @@ class Runner:
             return None
         try:
             coverage_audit.validate(contract, audit, saved, previous)
+            if contract.get("independent_review") and coverage_audit.independent_gaps(
+                contract, saved, read_json(previous, artifacts / "independent_review.json")
+            ):
+                return None
         except (ValueError, OSError):
             return None
         # Restore design outputs only. No credentials, old execution reports or links.
         execution_resume.copy_outputs(previous, root, (Path("projects") / project, "framework", "workflow", "scripts", "ai_testflow.py", "pyproject.toml"))
-        if any(f["path"] == index for f in contract["source_files"]):
+        if any(Path(f["path"]).as_posix() == index for f in contract["source_files"]):
             # Keep the exact historical input referenced by the coverage audit. The reviewed
             # decisions used for execution are in artifacts/questions.json.
             execution_resume.copy_outputs(previous, root, (index,))
@@ -612,6 +621,7 @@ class Runner:
         approved_design = None
         preparing_data = False
         preparation_session_slot = {}
+        formal_slot = {}
         managed_run = False
         selected_preparation = None
         deferred_preparation = []
@@ -675,12 +685,39 @@ class Runner:
             except (TypeError, KeyError, ValueError, OSError) as exc:
                 raise requirement_qa.ExecutionBlocked(str(exc)) from exc
 
+        reviewed_hash = None
+
+        async def independent_review(rows):
+            nonlocal reviewed_hash
+            if not contract or not contract.get("independent_review"):
+                return
+            folder = root / "projects" / project / "artifacts"
+            audit = read_json(root, folder / "coverage_audit.json")
+            coverage_audit.validate(contract, audit, rows, root)
+            signature = coverage_audit.digest([audit, rows])
+            verdict = folder / "independent_review.json"
+            verdict.unlink(missing_ok=True)
+            await invoke(f"""独立复核 projects/{project} 的全量测试设计。先按 artifacts/coverage_contract.json 的来源逐章读取原始资料和已确认答复，独立列出边界、权限、异常、状态、恢复场景，再核对 cases/test_cases.json 中的步骤与真实预期。不得执行业务或修改已有材料。
+只写 projects/{project}/artifacts/independent_review.json，包含 contract_sha256、cases_sha256（使用 qa_coverage.digest 与 design_digest）和 checks 数组。每个 contract.units 的 id 恰好一项，包含 id、status、case_ids 和 reason（原文依据及核验结论）。覆盖充分写 covered，遗漏或证据不足写 gap 并说明需补的场景，已获批准的排除写 excluded。""",
+                         review_only=True, log_prefix="independent", phase_label="独立覆盖复核")
+            if process.returncode:
+                raise ValueError("独立复核执行失败")
+            current = casefiles.native_rows(root, design_file, "cases", project)
+            if coverage_audit.digest([read_json(root, folder / "coverage_audit.json"), current]) != signature:
+                raise ValueError("独立复核期间用例或覆盖关系发生变化")
+            gaps = coverage_audit.independent_gaps(contract, rows, read_json(root, verdict))
+            if gaps:
+                raise ValueError("独立复核发现遗漏：" + "、".join(gaps)[:500])
+            reviewed_hash = coverage_audit.digest([audit, coverage_audit.design_digest(rows)])
+
         def check_coverage(rows):
             casefiles.check_case_types(job["kind"], rows)
             if contract is None:
                 return
             review_id = validate_review_file()
             audit = read_json(root, root / "projects" / project / "artifacts" / "coverage_audit.json")
+            if contract.get("independent_review") and reviewed_hash != coverage_audit.digest([audit, coverage_audit.design_digest(rows)]):
+                raise ValueError("等待独立覆盖复核")
             partial_design = contract.get("design_scope") == "smoke"
             if job.get("reviewCheckpoint") or supplement:
                 actual = {row["用例编号"]:quality.signature(row) for row in rows}
@@ -825,7 +862,7 @@ class Runner:
                 phase_label=phase_label,
                 repair=repair,
                 repair_index=repair_index,
-                session_slot=preparation_session_slot if preparing_data else None,
+                session_slot=preparation_session_slot if preparing_data else formal_slot,
             )
             grant = None
             if task and task["mode"] == "execute" and not review_only and not preparing_data:
@@ -860,11 +897,16 @@ class Runner:
             if not review_only and not preparing_data and access.get("verifiedPhones"):
                 instructions += """
 本批手机号已查重。qa-data-preparation.json 在准备结束后自动移除。正式执行用 qa_runtime.verified_phone(用例编号, index) 读取完整测试号码，index 取 test_data_register.json 中该用例 observed.行明细 的整数下标，逐行核对 masked。用临时 0600 文件或安全输入方式在 Computer Use 填写，立即清除临时文件，日志和报告仅显示脱敏值。不要因登记脱敏判阻塞，禁止猜测补全或临时换号。"""
+            if not review_only and not repair and not (session_slot or {}).get("session"):
+                if (root / "qa_runtime.py").is_file():
+                    instructions += "\n重复页面步骤在获准使用 Playwright 时优先复用 qa_runtime.run_steps(page, [('click', selector), ('fill', selector, value), ('visible', selector), ('text', selector, expected)])。已配置数据库时，按唯一条件复用 check_record(connection, table, where, expected)，另存脱敏业务证据。"
+                if any(item.get("verifyBeforeRetry") for item in checkpoints.values()):
+                    instructions += "\n先读 continuation-progress.json。verifyBeforeRetry 中的用例中断前已开始，必须先回查原业务记录，已生效时只补证据和剩余步骤，状态不明时登记阻塞，禁止重复提交。"
             phase_name = phase_label or ("需求及用例评审" if review_only else "测试执行")
             stage = stage_config.invocation_stage(
                 review_only=review_only,
                 preparing_data=preparing_data,
-                suite=job["suite"],
+                suite="smoke" if log_prefix == "smoke-retry" else job.get("regressionStage", job["suite"]),
                 repair=repair,
             )
             policy = stage_config.get(stage)
@@ -874,12 +916,12 @@ class Runner:
             events_path = root / f"{log_prefix}-events.jsonl"
             runner_mode = "cli"
             fallback_reason = ""
-            audit_usage = usage.unknown()
             audit_result = "failed"
             audit_error = ""
             exit_code = None
             outcome = None
-            audit_id = stage_audit.try_begin(
+            guard = execution_guard.Guard(self.store, job["id"], batch_id, policy, root)
+            audit_id = stage_audit.begin(
                 self.store,
                 ticket_id=job["id"],
                 batch_id=batch_id,
@@ -903,6 +945,7 @@ class Runner:
                 },
             )
             try:
+                guard.check()
                 permission_args = ["-s", "workspace-write"] if review_only else execution_permissions
                 shell_settings = []
                 if runtime == "codex" and not review_only and preparing_data and sys.platform == "darwin":
@@ -926,8 +969,7 @@ class Runner:
                 else:
                     uses_app_server = bool(
                         runtime == "codex"
-                        and stage == "data_prepare"
-                        and preparing_data
+                        and (preparing_data or (formal_slot.get("stage") == stage and not review_only))
                         and stage_config.app_server_enabled()
                         and app_server_permissions is not None
                     )
@@ -955,7 +997,7 @@ class Runner:
                             nonlocal process
                             process = value
                         session = existing_session
-                        if not repair:
+                        if session is None:
                             session = runner_session.Session(
                                 binary=self.binary,
                                 workspace=root,
@@ -970,14 +1012,15 @@ class Runner:
                             )
                             slot["session"] = session
                         try:
-                            outcome = await session.turn(
+                            session.monitor = guard
+                            outcome = await guard.watch(lambda: session.turn(
                                 instructions,
                                 hard_timeout=policy.hard_timeout_seconds,
                                 model=selected_model,
                                 effort=selected_effort,
                                 approval_policy=policy.approval_policy,
                                 sandbox=policy.sandbox,
-                            )
+                            ), policy.hard_timeout_seconds)
                         except runner_session.FallbackToCli as exc:
                             if repair:
                                 raise runner_session.ExecutionError(
@@ -990,8 +1033,9 @@ class Runner:
                             fallback_reason = str(exc)[:300]
                         else:
                             process = outcome.process
-                            audit_usage = outcome.usage
+                            guard.check()
                     if not uses_app_server or runner_mode == "cli":
+                        guard.check()
                         if runtime == "codex":
                             args = [self.binary, "exec", *stage_model_arguments(policy, model_args),
                                     "--json", "--output-last-message",
@@ -1014,7 +1058,7 @@ class Runner:
                                 cwd=root,
                                 env=child_env,
                                 stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
-                                stdout=out,
+                                stdout=asyncio.subprocess.PIPE,
                                 stderr=err,
                                 start_new_session=True,
                             ))
@@ -1024,10 +1068,10 @@ class Runner:
                                 process = await spawn
                                 raise
                             try:
-                                await asyncio.wait_for(
-                                    process.communicate(stdin), policy.hard_timeout_seconds,
+                                await guard.watch(
+                                    lambda: guard.stream(process, stdin, out), policy.hard_timeout_seconds,
                                 )
-                            except asyncio.TimeoutError:
+                            except BaseException:
                                 if process and process.returncode is None:
                                     await app_server.terminate(process)
                                 raise
@@ -1051,14 +1095,14 @@ class Runner:
             except runner_session.TurnStateUncertain as exc:
                 audit_result = "failed"
                 audit_error = "TURN_STATE_UNCERTAIN"
-                raise exc
+                raise requirement_qa.ExecutionBlocked("回合状态不确定，请核对已执行的操作后继续。") from exc
             except runner_session.ExecutionError as exc:
                 audit_result = "failed"
                 audit_error = "TURN_EXECUTION_FAILED"
-                raise exc
+                raise requirement_qa.ExecutionBlocked(str(exc)) from exc
             except requirement_qa.ExecutionBlocked as exc:
                 audit_result = "blocked"
-                audit_error = "EXECUTION_BLOCKED"
+                audit_error = getattr(exc, "code", "EXECUTION_BLOCKED")
                 raise exc
             except asyncio.TimeoutError as exc:
                 audit_result = "failed"
@@ -1069,8 +1113,7 @@ class Runner:
                 audit_error = type(exc).__name__.upper()
                 raise
             finally:
-                if audit_usage.get("status") == "unknown" and outcome is None:
-                    audit_usage = usage.read_events(events_path)
+                audit_usage = guard.current
                 audit_metadata = {
                     "repair": repair,
                     "repairIndex": repair_index,
@@ -1078,11 +1121,12 @@ class Runner:
                     "fallbackReason": fallback_reason,
                     "exitCode": exit_code if exit_code is not None else getattr(process, "returncode", None),
                     "usageStatus": audit_usage.get("status", "unknown"),
-                    "budgetExceeded": usage.budget_exceeded(audit_usage, policy.token_budget),
+                    "budgetExceeded": True if audit_error == "TOKEN_LIMIT" else usage.budget_exceeded(audit_usage, policy.token_budget),
+                    "toolCalls": guard.tools,
                 }
                 if outcome is not None:
                     audit_metadata.update(threadId=outcome.thread_id, turnId=outcome.turn_id)
-                stage_audit.try_finish(
+                recorded = stage_audit.try_finish(
                     self.store,
                     audit_id,
                     result=audit_result,
@@ -1090,6 +1134,8 @@ class Runner:
                     usage=audit_usage,
                     metadata=audit_metadata,
                 )
+                if not recorded and audit_result == "passed":
+                    raise requirement_qa.ExecutionBlocked("用量保存失败，请核对本次调用后再继续。")
 
         def check_execution_stage():
             if execution_stop:
@@ -1358,6 +1404,8 @@ class Runner:
                 if smoke_design_phase:
                     contract["design_scope"] = "smoke"
                     contract["suite_case_ids"] = [item["definition"]["用例编号"] for item in job.get("suiteInputs", [])]
+                if not smoke_design_phase and job.get("productId") and os.getenv("CHUANGLIAN_INDEPENDENT_REVIEW", "1") == "1":
+                    contract["independent_review"] = True
                 contract["source_base"] = "../.."
                 contract["reply_ids"] = reply_ids
                 artifact_dir = root / "projects" / project / "artifacts"
@@ -1489,6 +1537,11 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                 rows = casefiles.native_rows(root, design_file, "cases", project)
                 try:
                     rows = quality.merge_suite_design(root, project, job.get("suiteInputs"), contract, rows)
+                    if restored and contract.get("independent_review"):
+                        prior_audit = read_json(root, root / "projects" / project / "artifacts/coverage_audit.json")
+                        reviewed_hash = coverage_audit.digest([prior_audit, coverage_audit.design_digest(rows)])
+                    else:
+                        await independent_review(rows)
                     review_id = check_coverage(rows)
                     self.store.save_design(job["id"], lease, redact.fields(rows), review_id)
                 except (ValueError, TypeError, KeyError, OSError) as exc:
@@ -1567,8 +1620,13 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                 pytest_cli.chmod(0o700)
                 if job["kind"] == "stress" and not (job.get("target") and access["auth"]):
                     raise requirement_qa.ExecutionBlocked("压测目标缺少同源接口鉴权配置，请为目标环境单独提测")
+                runtime_helper = root / "qa_runtime.py"
+                if runtime_helper.is_symlink():
+                    raise requirement_qa.ExecutionBlocked("运行助手路径无效")
                 if access["auth"] is not None or access["databases"] or accounts or auxiliary or any(data_scope["plans"].values()):
                     resources.enter_context(run_access(root, job["target"], access, stress=job["kind"] == "stress"))
+                else:
+                    shutil.copyfile(Path(__file__).with_name("qa_runtime.py"), runtime_helper)
                 activity_task = asyncio.create_task(watch_cases())
                 instructions += (
                     "\n只有产品验收口径确实缺失或冲突时，才在 artifacts/questions.json 登记需求答疑。"
@@ -1620,7 +1678,16 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                 async def run_stage(text, **kwargs):
                     if not self.store.pulse(job["id"],lease):
                         raise requirement_qa.ExecutionBlocked("本次执行已停止。")
-                    await invoke(text,**kwargs)
+                    current_stage = job["regressionStage"]
+                    if formal_slot.get("stage") != current_stage:
+                        formal_slot.pop("fallback", None)
+                        if formal_slot.get("session"):
+                            await formal_slot.pop("session").close()
+                        formal_slot["stage"] = current_stage
+                    if formal_slot.get("fallback"):
+                        text = phase_prompt + "\n" + text
+                    await invoke(text, **kwargs)
+                    formal_slot["fallback"] = not formal_slot.get("session")
                     if process.returncode:
                         raise requirement_qa.ExecutionBlocked("执行器异常结束，请核对已回传的结果后继续。")
                 async def prepare_stage(batch, plan, todo):
@@ -1647,7 +1714,9 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                         raise requirement_qa.ExecutionBlocked("请先确认可自动执行的冒烟用例，再准备本轮测试数据。")
                     result = await regression_worker.execute(root,job,phase_definitions,phase_prompt,run_stage,
                         stage,previous,checkpoints,manual_smoke,check_execution_stage,smoke_only=only_smoke,
-                        prepare=prepare_stage,verify_preparation=verify_preparation)
+                        prepare=prepare_stage, verify_preparation=verify_preparation,
+                        grouped=runtime == "codex" and stage_config.app_server_enabled()
+                        and "--approve-for-me" in execution_permissions)
                     observe_cases()
                 except (ValueError, OSError, KeyError, TypeError) as exc:
                     with suppress(ValueError, OSError, KeyError, TypeError):
@@ -1692,7 +1761,27 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     await invoke(instructions + f"""
 平台已合并和校验 {relative}/execution_result.json 及适用的 junit.xml。先使用绑定 Skill 为该原 run_id 完成冒烟对账、HTML 报告和证据包。内置工作流使用 finalize-execution，不再次执行业务冒烟或修改已经校验的冒烟结果。{next_step}""")
             elif not direct and not staged_smoke and not managed_run:
-                if not (selected_preparation and not todo):
+                if manifest and runtime == "codex" and stage_config.app_server_enabled() and "--approve-for-me" in execution_permissions:
+                    formal_slot["stage"] = "smoke" if job["suite"] == "smoke" else "regression"
+                    size = stage_config._integer("CHUANGLIAN_GROUP_SIZE", 10)
+                    remaining_cases = casefiles.read_doc(root, root / "selected-cases.json")
+                    if not isinstance(remaining_cases, list):
+                        raise requirement_qa.ExecutionBlocked("缺少选定用例清单。")
+                    if size and len(remaining_cases) > size:
+                        batch = root / "reports" / project / manifest["run_id"]
+                        prior = casefiles.read_doc(root, batch / "execution_result.json") or {}
+                        async def selected_group(text, **kwargs):
+                            if formal_slot.get("fallback"):
+                                text = instructions + "\n" + text
+                            await invoke(text, **kwargs)
+                            formal_slot["fallback"] = not formal_slot.get("session")
+                            if process.returncode:
+                                raise requirement_qa.ExecutionBlocked("选定批次执行异常，请检查已有结果。")
+                        await regression_worker.execute_groups(root, batch, manifest, remaining_cases,
+                            prior.get("cases", []), instructions, selected_group, check_execution_stage, size)
+                    elif remaining_cases:
+                        await invoke(instructions)
+                elif not (selected_preparation and not todo):
                     await invoke(instructions, review_only=bool(task and task["mode"] == "design"))
             if task and task["mode"] == "design" and config["pageDriver"] != "playwright" and not job.get("reviewDesktop", True) and (root/"review-needs-desktop.txt").is_file():
                 dispatch.request_desktop(self.store, job["id"], task["id"], lease, now())
@@ -1757,7 +1846,7 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
             status, files = "blocked", {}
             note = (
                 "执行器已结束，尚未生成可核对的正式执行结果。"
-                if process is None or process.returncode == 0
+                if process is None or process.returncode in (0, None)
                 else "执行器进程异常结束，请检查执行环境与本批本地日志。"
             )
             note_file = inside(root.resolve(), root / "ticket-note.txt")
@@ -1788,7 +1877,7 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     if "未通过" in statuses:
                         status = "failed"
                     elif (
-                        all(s == "已通过" for s in statuses) and process and process.returncode == 0
+                        all(s == "已通过" for s in statuses) and process and process.returncode in (0, None)
                     ):
                         status = "passed"
                     data["note"] = (
@@ -1814,7 +1903,7 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                 if counts["failed"]:
                     status = "failed"
                 elif (
-                    (process is None or process.returncode == 0)
+                    (process is None or process.returncode in (0, None))
                     and result["complete"]
                     and counts["passed"] == counts["total"]
                     and {"html", "xlsx", "json"} <= files.keys()
@@ -1852,6 +1941,8 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     data["note"] += " 所选回归套件存在未执行项。"
             if contract is not None:
                 try:
+                    if task and task["mode"] == "design" and process and process.returncode == 0:
+                        await independent_review(pack["cases"])
                     review_id = check_coverage(pack["cases"])
                     self.store.save_design(job["id"], lease, redact.fields(pack["cases"]), review_id)
                 except (ValueError, TypeError, KeyError, OSError) as error:
@@ -1891,6 +1982,9 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
             raise
         except Exception as e:
             await halt()
+            if isinstance(e, requirement_qa.ExecutionBlocked):
+                with suppress(ValueError, OSError, KeyError, TypeError):
+                    observe_cases()
             sync_questions()
             sync_progress()
             sync_design()
@@ -1905,6 +1999,8 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                 preserve_case_results=isinstance(e, requirement_qa.ExecutionBlocked),
             )
         finally:
+            if formal_slot.get("session"):
+                await formal_slot.pop("session").close()
             resources.close()
             if activity_task:
                 activity_task.cancel()

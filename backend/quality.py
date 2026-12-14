@@ -264,6 +264,20 @@ def coverage(db, tid):
     return (json.loads(row[0]), row[1]) if row else ([], "")
 
 
+def coverage_point(rule, point):
+    links = list(point.get("assertions", []))
+    dimensions = []
+    labels = {"normal": "正常", "boundary": "边界", "invalid": "异常", "state": "状态",
+              "permission": "权限", "pagination": "分页", "recovery": "恢复"}
+    for axis, detail in point.get("dimensions", {}).items():
+        for variant in detail.get("variants", []):
+            links.extend(variant["assertions"])
+            dimensions.append({"axis": labels.get(axis, axis), "value": str(variant["value"]),
+                               "caseIds": list(dict.fromkeys(a["case_id"] for a in variant["assertions"]))})
+    return {"rule": rule, "caseIds": list(dict.fromkeys(a["case_id"] for a in links)),
+            "dimensions": dimensions}
+
+
 def capture_coverage(db, tid, contract, audit):
     if not isinstance(audit, dict):
         audit = {}
@@ -276,36 +290,21 @@ def capture_coverage(db, tid, contract, audit):
     sources = [] if contract.get("design_scope") == "smoke" else contract.get("units", [])
     for source in sources:
         unit = units.get(source["id"], {})
-        links = [a for p in unit.get("points", []) for a in p.get("assertions", [])]
+        points = [coverage_point(p.get("rule", ""), p) for p in unit.get("points", [])]
         result.append(
             {
                 "id": source["id"],
                 "title": source.get("title", source["id"]),
-                "rules": [p.get("rule", "") for p in unit.get("points", [])],
-                "points": [
-                    {
-                        "rule": p.get("rule", ""),
-                        "caseIds": list(
-                            dict.fromkeys(
-                                a.get("case_id", "")
-                                for a in p.get("assertions", [])
-                                if a.get("case_id")
-                            )
-                        ),
-                    }
-                    for p in unit.get("points", [])
-                ],
-                "caseIds": list(
-                    dict.fromkeys(a["case_id"] for a in links if a.get("case_id"))
-                ),
+                "rules": [p["rule"] for p in points],
+                "points": points,
+                "caseIds": list(dict.fromkeys(code for point in points for code in point["caseIds"])),
                 "excluded": bool(unit.get("excluded")),
             }
         )
     originals = audit.get("original_review", {}).get("files", []) if contract.get("original_review") else []
     for source in originals:
         points = [
-            {"rule": f"{rule['locator']} {rule['excerpt']}",
-             "caseIds": list(dict.fromkeys(link["case_id"] for link in rule["assertions"]))}
+            coverage_point(f"{rule['locator']} {rule['excerpt']}", rule)
             for rule in source["rules"] if rule["status"] == "covered"
         ]
         if points:

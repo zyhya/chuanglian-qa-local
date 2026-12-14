@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 
 $projectRoot = $PSScriptRoot
 $dataDirectory = Join-Path $projectRoot '.runtime'
@@ -26,6 +26,12 @@ if ($existingResponse -and $existingResponse.Content.Contains('<title>创联教�
 
 New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
 $env:CHUANGLIAN_DATA_DIR = $dataDirectory
+if (-not $env:CHUANGLIAN_RUNNER_APP_SERVER) {
+    $env:CHUANGLIAN_RUNNER_APP_SERVER = '1'
+}
+if (-not $env:CHUANGLIAN_RUNNER_REPAIR_TURN) {
+    $env:CHUANGLIAN_RUNNER_REPAIR_TURN = '1'
+}
 $env:PYTHONUTF8 = '1'
 
 $server = Start-Process -FilePath $python `

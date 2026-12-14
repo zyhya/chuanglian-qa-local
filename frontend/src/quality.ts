@@ -120,7 +120,11 @@ export type ReviewBook = {
     id: string;
     title: string;
     rules: string[];
-    points?: { rule: string; caseIds: string[] }[];
+    points?: {
+      rule: string;
+      caseIds: string[];
+      dimensions?: { axis: string; value: string; caseIds: string[] }[];
+    }[];
     caseIds: string[];
     excluded?: boolean;
     gap?: boolean;

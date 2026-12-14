@@ -127,7 +127,7 @@ def test_changed_assertions_reset_current_result_but_keep_history(tmp_path):
     assert json.loads(db.execute('SELECT outcomes FROM case_runs').fetchone()[0])==[result]
 
 
-def test_runner_rejects_unreviewed_redesign_and_seeds_existing_cases(tmp_path, monkeypatch):
+def test_runner_rejects_unreviewed_redesign_and_seeds_existing_cases(tmp_path, monkeypatch, python_runner_fixture):
     import asyncio
     from uuid import uuid4
     from backend.store import Store, now
@@ -151,7 +151,9 @@ assert contract['baseline_ids']==['OLD1']
 p.write_text(json.dumps({'cases':[{'用例编号':'NEW1','用例标题':'遗漏原基线','操作步骤':['检查'],'预期结果':['新值']}]}))
 ''')
     fake.chmod(0o700);monkeypatch.setenv('CHUANGLIAN_CODEX_BIN',str(fake))
-    asyncio.run(Runner(s).execute(*s.claim()))
+    runner = Runner(s)
+    runner.binary = str(fake)
+    asyncio.run(runner.execute(*s.claim()))
     book=casework.dossier(s,job['id'])
     assert [i['id'] for i in book['cases']]==['OLD1']
     assert book['runs'][0]['status']=='blocked'

@@ -1,0 +1,83 @@
+import asyncio
+import io
+import json
+
+import pytest
+
+from backend import coverage_audit, execution_guard, qa_runtime, regression_run, stage_audit, stage_config
+from backend.store import Store
+
+
+def test_ticket_and_stage_limits_survive_resume(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    ident = stage_audit.begin(store, ticket_id=5, batch_id=1, lease='a', stage='smoke')
+    stage_audit.finish(store, ident, result='blocked', usage={'input_tokens': 7, 'output_tokens': 3})
+    monkeypatch.setenv('CHUANGLIAN_STAGE_SMOKE_TOKEN_BUDGET', '10')
+    policy = stage_config.get('smoke')
+    with pytest.raises(execution_guard.Paused, match='smoke'):
+        execution_guard.Guard(store, 5, 1, policy, tmp_path).check()
+    execution_guard.Guard(store, 5, 2, policy, tmp_path).check()
+    monkeypatch.setenv('CHUANGLIAN_TICKET_TOKEN_BUDGET', '10')
+    with pytest.raises(execution_guard.Paused, match='工单'):
+        execution_guard.Guard(store, 5, 2, policy, tmp_path).check()
+    execution_guard.Guard(store, 6, 1, policy, tmp_path).check()
+
+
+@pytest.mark.anyio
+async def test_stream_stops_at_call_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv('CHUANGLIAN_CALL_TOKEN_BUDGET', '12')
+    guard = execution_guard.Guard(Store(tmp_path), 1, 0, stage_config.get('smoke'), tmp_path)
+    reader = asyncio.StreamReader()
+    reader.feed_data(b'bad json\n{"usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":2}}\n')
+    with pytest.raises(execution_guard.Paused, match='单次调用'):
+        await guard.stream(type('Process', (), {'stdout': reader}), None, io.BytesIO())
+    assert guard.current['total_tokens'] == 12
+
+
+def test_repeat_and_idle(tmp_path):
+    guard = execution_guard.Guard(Store(tmp_path), 1, 0, stage_config.get('smoke'), tmp_path)
+    event = {'type': 'item.completed', 'item': {'type': 'command_execution', 'command': 'fixture', 'exit_code': 1}}
+    for _ in range(3):
+        guard.check()
+        guard.event(event)
+    with pytest.raises(execution_guard.Paused, match='连续失败'):
+        guard.check()
+    guard.stop = None
+    guard.last_progress -= 301
+    with pytest.raises(execution_guard.Paused, match='无进展'):
+        guard.check()
+
+
+@pytest.mark.anyio
+async def test_groups_verify_prior_evidence(tmp_path):
+    batch = tmp_path / 'reports' / 'qa-1' / 'run'
+    batch.mkdir(parents=True)
+    todo = [{'用例编号': code} for code in ('A', 'B', 'C')]
+    plan = dict(project_id='qa-1', run_id='run', cases=[dict(case_id=code, executor='codex-computer-use') for code in 'ABC'])
+    regression_run.write(batch, 'execution_manifest.json', plan)
+    calls = []
+    results = []
+
+    async def invoke(text, log_prefix):
+        group = json.loads((tmp_path / 'selected-cases.json').read_text(encoding='utf-8'))
+        calls.append([r['用例编号'] for r in group])
+        for code in calls[-1]:
+            (batch / code).write_text('observed')
+            results.append(dict(case_id=code, status='已通过', actual_result='ok', expected_result='ok', evidence=[code]))
+        regression_run.write(batch, 'execution_result.json', dict(project_id='qa-1', run_id='run', cases=results))
+
+    await regression_run.execute_groups(tmp_path, batch, plan, todo, [], 'test', invoke, lambda: None, 2)
+    assert calls == [['A', 'B'], ['C']]
+
+
+def test_independent_coverage_and_helpers(monkeypatch):
+    contract = {'units': [{'id': 'a'}]}
+    rows = [{'用例编号': 'A'}]
+    verdict = dict(contract_sha256=coverage_audit.digest(contract), cases_sha256=coverage_audit.design_digest(rows),
+                   checks=[dict(id='a', status='gap', case_ids=[], reason='遗漏边界')])
+    assert coverage_audit.independent_gaps(contract, rows, verdict) == ['a · 遗漏边界']
+    verdict['checks'][0].update(status='covered', case_ids=['B'])
+    with pytest.raises(ValueError):
+        coverage_audit.independent_gaps(contract, rows, verdict)
+    monkeypatch.setattr(qa_runtime, 'lookup', lambda *args, **kwargs: [{'state': 'ok'}])
+    assert qa_runtime.check_record('test', 'courses', {'id': 1}, {'state': 'ok'})['matches'] == 1

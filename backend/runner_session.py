@@ -100,6 +100,8 @@ class Session:
         self._events = None
         self._active = None
         self._turns_started = 0
+        self.monitor = None
+        self._totals = {}
 
     @property
     def process(self):
@@ -167,10 +169,27 @@ class Session:
         state = self._active
         if state is None:
             return
-        found = usage.normalize(message)
+        params = message.get("params") or {}
+        if params.get("threadId") not in (None, "", self.thread_id):
+            return
+        if state["turn_id"] and params.get("turnId") not in (None, "", state["turn_id"]):
+            return
+        found = usage.normalize(params.get("usage") or (params.get("turn") or {}).get("usage"))
+        if message.get("method") == "thread/tokenUsage/updated":
+            cumulative = usage.normalize((params.get("tokenUsage") or {}).get("total"))
+            if cumulative["status"] == "reported":
+                found = cumulative.copy()
+                for key, value in cumulative.items():
+                    if isinstance(value, int):
+                        found[key] = max(0, value - state["baseline"].get(key, 0))
+                        self._totals[key] = value
+                state["cumulative"] = True
+        elif state["cumulative"]:
+            found = state["usage"]
         if found["status"] == "reported":
             state["usage"] = found
-        params = message.get("params") or {}
+        if self.monitor:
+            self.monitor.event(message, found)
         request_id = message.get("id")
         if request_id is not None:
             state["unhandled_requests"] += 1
@@ -211,6 +230,8 @@ class Session:
             "completed_turn_id": "",
             "status": "",
             "usage": usage.unknown(),
+            "baseline": self._totals.copy(),
+            "cumulative": False,
             "unhandled_requests": 0,
             "completed": asyncio.Event(),
         }

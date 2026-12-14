@@ -45,6 +45,39 @@ def api_request(method, path, *, params=None, json=None, headers=None, data=None
     )
 
 
+def run_steps(page, steps):
+    """Playwright sync helper for repeated menu, form and verification actions."""
+    for step in steps:
+        action = step[0]
+        if action == "click":
+            page.locator(step[1]).click()
+        elif action == "fill":
+            page.locator(step[1]).fill(step[2])
+        elif action == "select":
+            page.locator(step[1]).select_option(step[2])
+        elif action == "visible":
+            page.locator(step[1]).wait_for(state="visible")
+        elif action == "text":
+            from playwright.sync_api import expect
+            expect(page.locator(step[1])).to_have_text(step[2])
+        else:
+            raise ValueError("不支持的页面操作")
+
+
+def check_record(connection, table, where, expected):
+    """Verify a unique row without exposing the raw query result to the agent."""
+    if not where or not expected:
+        raise ValueError("回查要求明确的定位条件和预期字段")
+    rows = lookup(connection, table, where, list(expected), limit=2)
+    if isinstance(rows, dict):
+        rows = rows["rows"]
+    if len(rows) != 1:
+        raise AssertionError("回查未唯一定位记录")
+    if any(key not in rows[0] or rows[0][key] != value for key, value in expected.items()):
+        raise AssertionError("回查字段与预期不一致")
+    return {"matches": 1, "verifiedFields": list(expected)}
+
+
 def stress_test(run_id, case_id, method, path, *, check=None, **options):
     """Run one approved interface scenario and save aggregate measurements beside its report."""
     import hashlib

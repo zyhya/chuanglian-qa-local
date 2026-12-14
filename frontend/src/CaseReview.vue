@@ -193,7 +193,15 @@ async function act(action: "edit" | "revise" | "resume") {
         <dl v-for="u in b.coverage" :key="u.id">
           <dt>{{ u.title }}</dt>
           <dd v-if="u.points?.length"><ul>
-            <li v-for="(point, i) in u.points" :key="i">{{ point.rule }} · {{ point.caseIds.join("、") || "尚未覆盖" }}</li>
+            <li v-for="(point, i) in u.points" :key="i">
+              {{ point.rule }} · {{ point.caseIds.join("、") || "尚未覆盖" }}
+              <details v-if="point.dimensions?.length">
+                <summary>查看 {{ point.dimensions.length }} 个场景的覆盖关系</summary>
+                <div v-for="(scenario, index) in point.dimensions" :key="index">
+                  {{ scenario.axis }} · {{ scenario.value }} → {{ scenario.caseIds.join("、") }}
+                </div>
+              </details>
+            </li>
           </ul></dd>
           <dd v-else>{{ u.caseIds.join("、") || (u.excluded ? "已说明排除依据" : "尚未覆盖") }}</dd>
         </dl>

@@ -132,8 +132,18 @@ async def terminate(process) -> None:
     if process is None or process.returncode is not None:
         return
     if sys.platform == "win32":
-        with suppress(ProcessLookupError):
-            process.terminate()
+        # npm launchers spawn a separate CLI process which can outlive PowerShell.
+        if isinstance(process, asyncio.subprocess.Process):
+            with suppress(OSError, TimeoutError):
+                tree = await asyncio.create_subprocess_exec(
+                    "taskkill.exe", "/PID", str(process.pid), "/T", "/F",
+                    stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                    creationflags=0x08000000,
+                )
+                await asyncio.wait_for(tree.wait(), 5)
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.terminate()
     else:
         with suppress(ProcessLookupError):
             os.killpg(process.pid, signal.SIGTERM)

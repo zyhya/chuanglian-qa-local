@@ -223,6 +223,34 @@ def validate(contract, audit, rows, root=None):
     check(not audit.get('unresolved_gaps'), '仍有未覆盖的需求点')
     return dict(cases=len(rows), source_units=len(entries), baseline_cases=len(base), smoke_cases=len(smoke_ids), status='passed')
 
+def independent_gaps(contract, rows, verdict):
+    """Cross-check a second review against the original source inventory."""
+    if not isinstance(verdict, dict) or verdict.get("cases_sha256") != design_digest(rows) or verdict.get("contract_sha256") != digest(contract):
+        raise ValueError("独立复核缺失或版本不一致")
+    expected = {unit["id"] for unit in contract["units"]}
+    checks = verdict.get("checks")
+    if not isinstance(checks, list) or len(checks) != len(expected):
+        raise ValueError("独立复核没有逐章核对原始需求")
+    codes = {row["用例编号"] for row in rows}
+    gaps = []
+    for check in checks:
+        if not isinstance(check, dict) or check.get("id") not in expected:
+            raise ValueError("独立复核章节无效或重复")
+        key = check["id"]
+        expected.remove(key)
+        reason = check.get("reason")
+        linked = check.get("case_ids")
+        if not isinstance(reason, str) or not reason.strip() or not isinstance(linked, list) or not all(isinstance(code, str) and code in codes for code in linked):
+            raise ValueError(f"独立复核依据或用例编号无效 {key}")
+        if check.get("status") == "gap":
+            gaps.append(f"{key} · {reason[:300]}")
+        elif check.get("status") == "excluded" and contract.get("approved_exclusions", {}).get(key):
+            continue
+        elif check.get("status") != "covered" or not linked:
+            raise ValueError(f"独立复核缺少覆盖依据 {key}")
+    return gaps
+
+
 def validate_project(project):
     project = Path(project)
     artifacts = project/'artifacts'

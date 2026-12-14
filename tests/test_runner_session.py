@@ -439,3 +439,28 @@ async def test_repair_turn_transport_failure_is_uncertain_without_retry(tmp_path
 
     assert [item[0] for item in server.requests].count("turn/start") == 2
     assert [item[0] for item in server.requests].count("initialize") == 1
+
+
+@pytest.mark.anyio
+async def test_shared_thread_charges_only_turn_delta(tmp_path, monkeypatch):
+    totals = iter([100, 140])
+
+    async def respond(server, method, params):
+        if method == 'initialize':
+            return {}
+        if method == 'thread/start':
+            return {'thread': {'id': 'shared'}}
+        amount = next(totals)
+        turn = {'id': str(amount), 'status': 'completed'}
+        await server.handle({'method': 'thread/tokenUsage/updated', 'params': {
+            'threadId': 'shared', 'turnId': turn['id'], 'tokenUsage': {
+                'total': {'totalTokens': amount}, 'last': {'totalTokens': 5}}}})
+        await server.handle({'method': 'turn/completed', 'params': {'threadId': 'shared', 'turn': turn}})
+        return {'turn': turn}
+
+    session, _ = await open_session(monkeypatch, tmp_path, respond)
+    try:
+        assert (await session.turn('first', hard_timeout=2)).usage['total_tokens'] == 100
+        assert (await session.turn('second', hard_timeout=2)).usage['total_tokens'] == 40
+    finally:
+        await session.close()

@@ -3,10 +3,11 @@ import copy
 import hashlib
 import json
 import shutil
+import tempfile
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
-from . import casefiles, execution_reports, execution_resume, regression, skill_reports
+from . import casefiles, execution_reports, execution_resume, regression, skill_reports, stage_config
 from .requirement_qa import ExecutionBlocked
 
 
@@ -109,8 +110,44 @@ def publish_report(root, batch, plan, counts, rows, cases, title):
     (batch / "report.html").write_text(html, encoding="utf-8")
 
 
+async def execute_groups(root, batch, plan, todo, kept, instructions, invoke, check, group_size):
+    """Keep a verified prefix and merge pytest output before releasing more work."""
+    run = plan["run_id"]
+    size = group_size or len(todo)
+    frozen = {row["case_id"]: row for row in kept}
+    for offset in range(0, len(todo), size):
+        check()
+        group = todo[offset:offset + size]
+        write(root, "selected-cases.json", group)
+        expected = {row["用例编号"] for row in group}
+        evidence = locked_files(batch, frozen.values())
+        nodes = {r["pytest_nodeid"] for r in frozen.values() if r.get("pytest_nodeid")}
+        prompt_text = instructions if not offset else f"继续同一阶段 {run}，重新读取 selected-cases.json，沿用前一组操作与证据规范。"
+        prompt_text += f" 本组仅执行清单中的 {len(group)} 条，保留之前的结论，逐条更新结果。"
+        with tempfile.TemporaryDirectory() as archive:
+            junit = casefiles.local_file(batch, batch / "junit.xml")
+            if nodes and junit:
+                shutil.copyfile(junit, Path(archive) / "junit.xml")
+            try:
+                await invoke(prompt_text, log_prefix=run if not offset else f"{run}-{offset}")
+            finally:
+                if nodes and junit and casefiles.local_file(batch, batch / "junit.xml"):
+                    execution_resume.merge_junit(Path(archive), batch, nodes)
+        check()
+        if casefiles.read_doc(root, batch / "execution_manifest.json") != plan or locked_files(batch, frozen.values()) != evidence:
+            raise ExecutionBlocked("分组执行更改了原清单或既有证据。")
+        document = casefiles.read_doc(root, batch / "execution_result.json") or {}
+        measured = casefiles.scoped_results(root, plan, partial=True) or {}
+        actual = {row["case_id"]: row for row in measured.get("rows", [])}
+        if (actual.keys() != frozen.keys() | expected or len(document.get("cases", [])) != len(actual)
+                or any(actual.get(k) != v for k, v in frozen.items())):
+            raise ExecutionBlocked("本组用例缺少有效结果、超出范围或已核验结果被修改，请核对后继续。")
+        frozen = actual
+        execution_resume.write_results(batch, plan["project_id"], run, list(actual.values()), {})
+
+
 async def execute(root, job, definitions, instructions, invoke, stage, previous, checkpoints, manual, check, *,
-                  smoke_only=False, prepare=None, verify_preparation=None):
+                  smoke_only=False, prepare=None, verify_preparation=None, grouped=False):
     project = f"qa-{job['id']}"
     auto, smoke = regression.split(definitions)
     folder = root / "reports" / project
@@ -175,13 +212,17 @@ async def execute(root, job, definitions, instructions, invoke, stage, previous,
                 (batch / name).unlink(missing_ok=True)
             job["regressionStage"] = suite
             write(root,"submission.json",job)
-            suffix = f"\n当前阶段 {suite}，仅使用 reports/{project}/{run}/execution_manifest.json。run_id={run}。本次新增执行 {len(todo)} 条。"
+            suffix = f"\n当前阶段 {suite}，仅使用 reports/{project}/{run}/execution_manifest.json。run_id={run}。本阶段共待执行 {len(todo)} 条，按本组清单分配。"
             suffix += "只对 selected-cases.json 的编号执行业务操作。保留 execution_result.json 的既有结论和数据准备阻塞行。"
             if prepared:
                 suffix += "已就绪的记录已冻结。若临执行时初始状态失效，将该条登记为阻塞并说明变化。"
             if manual:
                 suffix += "冒烟阶段已人工验收，保持原始实测状态。"
-            await invoke(instructions + suffix, log_prefix=run)
+            size = stage_config._integer("CHUANGLIAN_GROUP_SIZE", 10) if grouped else 0
+            if size and len(todo) > size:
+                await execute_groups(root, batch, plan, todo, kept, instructions + suffix, invoke, check, size)
+            else:
+                await invoke(instructions + suffix, log_prefix=run)
         check()
         if verify_preparation and prepared:
             verify_preparation(batch, plan, prepared)

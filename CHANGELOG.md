@@ -1,5 +1,12 @@
 # 平台变更记录
 
+## 2026-12-14
+
+- **工单用量与执行恢复**。Runner 按已上报用量检查工单、批次阶段和单次调用预算。默认工单 50 万、单次 20 万 Token，可通过 CHUANGLIAN_TICKET_TOKEN_BUDGET 和 CHUANGLIAN_CALL_TOKEN_BUDGET 调整。相同操作连续失败三次、无进展 300 秒或工具调用 200 次时暂停。支持 CHUANGLIAN_IDLE_SECONDS 和 CHUANGLIAN_MAX_TOOLS。仅结束时上报的调用可能超出阈值。Windows 检查点兼容两种路径分隔符，续跑标出需要先回查的中断用例。
+- **分组测试与覆盖复核**。兼容 App Server 的平台分阶段测试与选定批次默认每组 10 条，可配置 CHUANGLIAN_GROUP_SIZE，同阶段复用线程，按增量记录用量并核对证据。新增 Playwright 操作和唯一记录回查助手。产品全量设计默认独立复核，可通过 CHUANGLIAN_INDEPENDENT_REVIEW=0 停用。用例评审可展开场景和对应编号。106 项专项与回归测试通过，前端构建通过，本机服务已重启，首页和静态资源版本已核对。实际业务降耗待实测。
+
+- **Windows 本地启动**。启动脚本默认开启 Codex 数据准备的 App Server 会话复用和局部修复，支持通过对应环境变量设为 0 关闭。59 项专项测试通过，前端构建成功，本机 5186 首页返回 200 并引用新版资源，未登录访问用量接口返回 401。尚未执行真实提测任务。
+
 ## 2026-12-12
 
 - **执行器阶段治理与 Token 审计灰度骨架落地**。新增 review、data_prepare、smoke、regression、repair 五个执行阶段，可按阶段通过环境变量覆盖模型、推理强度、软/硬超时、修复次数、Token 预算、沙箱、审批策略和工具范围；data_prepare 默认使用 workspace-write 与 on-request。新增 qa_stage_attempt、qa_usage_event 审计数据，兼容 camelCase/snake_case 与 JSONL 最新用量，缺失或损坏的用量记为 unknown，并记录预算是否超限。

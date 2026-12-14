@@ -9,6 +9,9 @@ from coverage_fixture import product_scope, record_preflight, record_resolved_re
 from test_casework import HEADERS, fields, login
 
 
+pytestmark = pytest.mark.usefixtures("python_runner_fixture")
+
+
 def seed(store, smoke=True, *, portable=False, **overrides):
     project = store.save_entry("projects",dict(name="隔离回归",enabled=True,description=""))
     config = product_scope(store,project,"https://fixture.example.test")
@@ -265,7 +268,14 @@ import json,sys
 from pathlib import Path
 j=json.loads(Path("submission.json").read_text())
 if j["phase"] == "review":
-    sys.stdin.read()
+    prompt = sys.stdin.read()
+    if "独立复核 projects/" in prompt:
+        folder = Path("projects") / ("qa-" + str(j["id"])) / "artifacts"
+        audit = json.loads((folder / "coverage_audit.json").read_text())
+        checks = [dict(id=u["id"], status="covered", case_ids=["S1"], reason="核对课程状态") for u in audit["units"]]
+        (folder / "independent_review.json").write_text(json.dumps(dict(checks=checks,
+            contract_sha256=audit["contract_sha256"], cases_sha256=audit["cases_sha256"])))
+        sys.exit(0)
     sys.path[:0]=TEST_PATHS
     from coverage_fixture import write
     plan=dict(key="course",mode="create",condition="未发布录播",prepare="创建专用课程",

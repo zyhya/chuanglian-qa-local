@@ -451,10 +451,10 @@ def export_inputs(store,ticket_id,root):
         if item["id"] in drafts:
             continue
         name,data=reply(store,ticket_id,item['id']);p=folder/(item['id']+'-'+name);p.write_bytes(data)
-        ids.append(item['id']);sources.append(str(p.relative_to(root)))
+        ids.append(item['id']);sources.append(p.relative_to(root).as_posix())
     if book['reviews']:
         p=folder/'previous-questions.json';p.write_text(json.dumps(book['reviews'][0]['document'],ensure_ascii=False,indent=2))
-        sources.append(str(p.relative_to(root)))
+        sources.append(p.relative_to(root).as_posix())
     return sources,ids
 
 def document(store,ticket_id,version):

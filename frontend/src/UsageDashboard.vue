@@ -96,7 +96,7 @@ onMounted(() => { void load(); });
   <header class="usage-header">
     <div>
       <h2>阶段 Token 使用</h2>
-      <p>按执行阶段、模型与推理强度查看 Token、耗时和预算超限情况。缺失用量保持为“未知”，不会按 0 计入合计。</p>
+      <p>按执行阶段、模型与推理强度查看 Token、耗时和预算触限情况。缺失用量保持为“未知”，不会按 0 计入合计。</p>
     </div>
     <div class="usage-actions">
       <label class="usage-range">统计范围
@@ -121,7 +121,7 @@ onMounted(() => { void load(); });
     <div class="usage-kpis">
       <article class="usage-kpi"><span>执行尝试</span><strong>{{ formatNumber(data.attempts) }}</strong><small>已上报 {{ data.reported }} · 未知 {{ data.unknown }}</small></article>
       <article class="usage-kpi"><span>总 Token</span><strong>{{ formatNumber(totalTokens) }}</strong><small>仅汇总已上报用量</small></article>
-      <article class="usage-kpi"><span>预算超限</span><strong :class="{ danger: data.budgetExceeded > 0 }">{{ formatNumber(data.budgetExceeded) }}</strong><small>按阶段预算判断</small></article>
+      <article class="usage-kpi"><span>预算触限</span><strong :class="{ danger: data.budgetExceeded > 0 }">{{ formatNumber(data.budgetExceeded) }}</strong><small>工单、阶段或单次调用触限</small></article>
       <article class="usage-kpi"><span>平均耗时</span><strong>{{ formatDuration(data.averageWallMs) }}</strong><small>已完成尝试</small></article>
     </div>
     <div class="usage-token-strip">
@@ -130,14 +130,14 @@ onMounted(() => { void load(); });
     <div class="usage-grid">
       <article class="usage-block">
         <h3>按阶段</h3>
-        <div class="usage-table-wrap"><table class="usage-table"><thead><tr><th>阶段</th><th>尝试</th><th>上报/未知</th><th>总 Token</th><th>预算超限</th><th>平均耗时</th></tr></thead><tbody>
+        <div class="usage-table-wrap"><table class="usage-table"><thead><tr><th>阶段</th><th>尝试</th><th>上报/未知</th><th>总 Token</th><th>预算触限</th><th>平均耗时</th></tr></thead><tbody>
           <tr v-for="row in data.byStage" :key="row.stage"><td>{{ row.stage }}</td><td>{{ formatNumber(row.attempts) }}</td><td>{{ row.reported }} / {{ row.unknown }}</td><td>{{ formatNumber(row.tokens.total_tokens) }}</td><td>{{ formatNumber(row.budgetExceeded) }}</td><td>{{ formatDuration(row.averageWallMs) }}</td></tr>
           <tr v-if="!data.byStage.length"><td colspan="6" class="usage-empty-cell">暂无阶段数据</td></tr>
         </tbody></table></div>
       </article>
       <article class="usage-block">
         <h3>按模型</h3>
-        <div class="usage-table-wrap"><table class="usage-table"><thead><tr><th>提供方 / 模型</th><th>强度</th><th>尝试</th><th>上报/未知</th><th>总 Token</th><th>预算超限</th></tr></thead><tbody>
+        <div class="usage-table-wrap"><table class="usage-table"><thead><tr><th>提供方 / 模型</th><th>强度</th><th>尝试</th><th>上报/未知</th><th>总 Token</th><th>预算触限</th></tr></thead><tbody>
           <tr v-for="row in data.byModel" :key="`${row.provider}/${row.model}/${row.effort}`"><td>{{ row.provider || "未标注" }} / {{ row.model || "未标注" }}</td><td>{{ row.effort || "默认" }}</td><td>{{ formatNumber(row.attempts) }}</td><td>{{ row.reported }} / {{ row.unknown }}</td><td>{{ formatNumber(row.tokens.total_tokens) }}</td><td>{{ formatNumber(row.budgetExceeded) }}</td></tr>
           <tr v-if="!data.byModel.length"><td colspan="6" class="usage-empty-cell">暂无模型数据</td></tr>
         </tbody></table></div>
