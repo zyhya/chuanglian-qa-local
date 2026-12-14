@@ -28,6 +28,8 @@ async function submit() {
         <label class="field">工作流文件
           <input type="file" accept=".zip,.md" required :disabled="busy" @change="choose" />
           <small>有脚本或模板时请选择完整 ZIP，入口为 SKILL.md。纯文字工作流可直接上传 Markdown。单文件最大 12 MB。</small>
+          <small>SKILL.md 可声明 run_mode（managed 平台托管、hybrid 混合、skill 自主），并通过 stage_skills 为各阶段指定包内子技能路径。默认混合模式。</small>
+          <small>自定义 Skill 可用 capabilities.session_reuse 和 capabilities.partial_repair 声明复用与修复能力。上传时校验声明及文件。</small>
           <small v-if="!skill">上传同名 Skill 会替换当前版本，并同步关联配置。</small>
         </label>
         <p v-if="error" class="error" role="alert">{{ error }}</p>

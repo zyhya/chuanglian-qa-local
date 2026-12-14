@@ -464,3 +464,26 @@ async def test_shared_thread_charges_only_turn_delta(tmp_path, monkeypatch):
         assert (await session.turn('second', hard_timeout=2)).usage['total_tokens'] == 40
     finally:
         await session.close()
+
+
+@pytest.mark.anyio
+async def test_cancel_turn_closes_server(tmp_path, monkeypatch):
+    started = asyncio.Event()
+
+    async def respond(server, method, params):
+        if method == 'thread/start':
+            return {'thread': {'id': 'test'}}
+        if method == 'turn/start':
+            started.set()
+            return {'turn': {'id': 'pending'}}
+        return {}
+
+    session, server = await open_session(monkeypatch, tmp_path, respond)
+    task = asyncio.create_task(session.turn('prepare', hard_timeout=3))
+    await asyncio.wait_for(started.wait(), 1)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert server.closed and session.closed
+    with pytest.raises(runner_session.ExecutionError, match='关闭'):
+        await session.turn('again', hard_timeout=1)

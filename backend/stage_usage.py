@@ -14,10 +14,10 @@ TOKEN_FIELDS = (
 RESULT_FIELDS = ("running", "passed", "failed", "blocked", "cancelled")
 
 
-def summary(store, *, days: int = 30) -> dict:
+def summary(store, *, days: int = 30, ticket_id: int | None = None) -> dict:
     """Return aggregate stage usage without double-counting usage events."""
     days = max(1, min(int(days), 3650))
-    attempts = _load(store, days)
+    attempts = _load(store, days, ticket_id)
     for row in attempts:
         row["budgetExceeded"] = _budget_exceeded(row)
     reported = [row for row in attempts if row["usage_status"] == "reported"]
@@ -36,16 +36,19 @@ def summary(store, *, days: int = 30) -> dict:
         "tokens": _tokens(attempts, reported),
         "budgetExceeded": sum(1 for row in attempts if row["budgetExceeded"] is True),
         "averageWallMs": _average([row.get("wall_ms") for row in attempts]),
+        "byTicket": sorted(_groups(attempts, ("ticket_id", "title", "project")),
+                           key=lambda group: group["tokens"]["total_tokens"] or 0, reverse=True),
+        "byGroupSize": _group_sizes(attempts),
         "byStage": _groups(attempts, ("stage",)),
         "byModel": _groups(attempts, ("provider", "model", "effort")),
         "recentAttempts": [_public(row) for row in attempts[:50]],
     }
 
 
-def export_csv(store, *, days: int = 30) -> str:
+def export_csv(store, *, days: int = 30, ticket_id: int | None = None) -> str:
     """Export attempts as an Excel-friendly UTF-8 CSV document."""
     days = max(1, min(int(days), 3650))
-    rows = _load(store, days)
+    rows = _load(store, days, ticket_id)
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     writer.writerow([
@@ -66,19 +69,28 @@ def export_csv(store, *, days: int = 30) -> str:
     return "\ufeff" + output.getvalue()
 
 
-def _load(store, days: int) -> list[dict]:
+def _load(store, days: int, ticket_id: int | None) -> list[dict]:
     since = int(time.time() * 1000) - days * 24 * 60 * 60 * 1000
     with closing(store.connect()) as db:
         rows = db.execute(
-            """SELECT id,ticket_id,batch_id,lease,stage,attempt,provider,model,effort,
-                      started,finished,wall_ms,result,error_code,input_tokens,
+            """SELECT a.id,ticket_id,batch_id,a.lease,stage,attempt,provider,model,effort,
+                      started,finished,wall_ms,a.result,error_code,input_tokens,
                       cached_input_tokens,output_tokens,reasoning_tokens,total_tokens,
-                      usage_status,token_budget,metadata
-               FROM qa_stage_attempt WHERE started>=?
-               ORDER BY started DESC,id DESC""",
-            (since,),
+                      usage_status,token_budget,metadata,
+                      json_extract(t.payload,'$.title') AS title, json_extract(t.payload,'$.project') AS project
+               FROM qa_stage_attempt a LEFT JOIN tickets t ON t.id=a.ticket_id
+               WHERE started>=? AND (? IS NULL OR ticket_id=?)
+               ORDER BY started DESC,a.id DESC""",
+            (since, ticket_id, ticket_id),
         ).fetchall()
-    return [dict(row) for row in rows]
+    attempts = [dict(row) for row in rows]
+    for row in attempts:
+        if row["total_tokens"] is None:
+            if row["input_tokens"] is not None and row["output_tokens"] is not None:
+                row["total_tokens"] = row["input_tokens"] + row["output_tokens"]
+            else:
+                row["usage_status"] = "unknown"
+    return attempts
 
 
 def _tokens(attempts: list[dict], reported: list[dict]) -> dict:
@@ -100,6 +112,7 @@ def _groups(attempts: list[dict], fields: tuple[str, ...]) -> list[dict]:
         result.append({
             **dict(zip(fields, key)),
             "attempts": len(rows),
+            "wallMs": _sum(row.get("wall_ms") for row in rows),
             "reported": len(reported),
             "unknown": len(rows) - len(reported),
             "tokens": _tokens(rows, reported),
@@ -159,3 +172,31 @@ def _sum(values) -> int | None:
 def _average(values) -> int | None:
     numbers = [value for value in values if isinstance(value, int) and not isinstance(value, bool)]
     return round(sum(numbers) / len(numbers)) if numbers else None
+
+
+def _group_sizes(attempts):
+    buckets = {}
+    for row in attempts:
+        if row["stage"] not in ("smoke", "regression") or row["finished"] is None:
+            continue
+        try:
+            meta = json.loads(row["metadata"])
+            size, count = meta["groupSize"], meta["caseCount"]
+        except (TypeError, ValueError, KeyError):
+            continue
+        if type(size) is not int or type(count) is not int or count <= 0:
+            continue
+        key = (row["stage"], row["provider"], row["model"], row["effort"], meta.get("runnerMode"), size)
+        buckets.setdefault(key, []).append((row, count, meta.get("reused") is True))
+    result = []
+    for key, rows in buckets.items():
+        stage, provider, model, effort, mode, size = key
+        known = [(r["total_tokens"], n) for r, n, _ in rows if r["total_tokens"] is not None]
+        tokens = _sum(t for t, _ in known)
+        result.append(dict(stage=stage, provider=provider, model=model, effort=effort,
+                           runnerMode=mode, groupSize=size, attempts=len(rows),
+                           reused=sum(reused for _, _, reused in rows),
+                           cases=sum(n for _, n, _ in rows), unknown=len(rows)-len(known),
+                           wallMs=_sum(r["wall_ms"] for r, _, _ in rows), tokens=tokens,
+                           perCase=round(tokens / sum(n for _, n in known)) if known else None))
+    return result

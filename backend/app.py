@@ -747,16 +747,18 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
     def get_stage_usage(
         request: Request,
         days: Annotated[int, Query(ge=1, le=3650)] = 30,
+        ticket_id: Annotated[int | None, Query(ge=1)] = None,
     ):
-        return stage_usage.summary(request.app.state.store, days=days)
+        return stage_usage.summary(request.app.state.store, days=days, ticket_id=ticket_id)
 
     @api.get("/stage-usage/export.csv")
     def export_stage_usage(
         request: Request,
         days: Annotated[int, Query(ge=1, le=3650)] = 30,
+        ticket_id: Annotated[int | None, Query(ge=1)] = None,
     ):
         return Response(
-            content=stage_usage.export_csv(request.app.state.store, days=days),
+            content=stage_usage.export_csv(request.app.state.store, days=days, ticket_id=ticket_id),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=stage-usage.csv"},
         )

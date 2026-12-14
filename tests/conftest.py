@@ -24,14 +24,14 @@ async def platform(tmp_path, monkeypatch):
 
 @pytest.fixture
 def python_runner_fixture(monkeypatch):
-    """Launch the two Python CLI fixtures on hosts without executable shebangs."""
+    """Launch Python CLI fixtures on hosts without executable shebangs."""
     import sys
     from backend import cli_process
     original = cli_process.command
 
     def launch(binary, args):
         from pathlib import Path
-        if Path(binary).name in {"regression-fixture", "fake-codex"}:
+        if Path(binary).name in {"regression-fixture", "fake-codex", "codex-fixture.exe", "zcode-fixture.exe"}:
             return [sys.executable, "-X", "utf8", str(binary), *args]
         return original(binary, args)
 

@@ -20,7 +20,7 @@ MAX_FILES = 1024
 PUBLIC_COLUMNS = "id,name,version,digest,builtin,pageDriver"
 
 
-def manifest(data):
+def header(data):
     if len(data) > 512 * 1024:
         raise ValueError("SKILL.md 超过 512 KB")
     text = data.decode("utf-8-sig").replace("\r\n", "\n")
@@ -33,6 +33,11 @@ def manifest(data):
         meta = yaml.safe_load(match[1])
     except (yaml.YAMLError, RecursionError, ValueError) as exc:
         raise ValueError("SKILL.md 的 YAML 信息无效") from exc
+    return meta
+
+
+def manifest(data):
+    meta = header(data)
     name = meta.get("name") if isinstance(meta, dict) else None
     if not isinstance(name, str) or not re.fullmatch(r"[\w-][\w .-]{0,78}[\w-]|[\w-]", name):
         raise ValueError("请在 SKILL.md 的 name 中填写 1 至 80 个字母、汉字、数字、空格或短横线")
@@ -99,6 +104,7 @@ def prepare(filename, content):
         raise ValueError("请选择含 SKILL.md 的 ZIP 或独立的 Markdown skill")
     try:
         name, version = manifest(files["SKILL.md"][0])
+        workflow(files)
     except UnicodeDecodeError as exc:
         raise ValueError("SKILL.md 需要使用 UTF-8 编码") from exc
     output = io.BytesIO()
@@ -126,8 +132,10 @@ def page_driver(content):
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
         files = set(archive.namelist())
         header = archive.read("SKILL.md").decode("utf-8-sig").replace("\r\n", "\n").split("\n---", 1)[0]
-    metadata = yaml.safe_load(header).get("metadata") or {}
+    info = yaml.safe_load(header)
+    metadata = info.get("metadata") or {}
     explicit = metadata.get("page_driver") if isinstance(metadata, dict) else None
+    explicit = (info.get("browser") or {}).get("driver", explicit)
     if explicit is not None:
         if explicit not in ("playwright", "computer-use", "agent"):
             raise ValueError("Skill 的 metadata.page_driver 无效")
@@ -253,3 +261,116 @@ def stage(row, root):
             file.write(data)
         target.chmod(0o700 if executable else 0o600)
     return (relative / "SKILL.md").as_posix()
+
+
+MODES = {
+    "managed": "平台托管，严格按平台步骤执行，仅用技能补充领域规则。",
+    "hybrid": "混合模式，平台控制阶段和验收，技能决定阶段内的业务步骤。",
+    "skill": "技能自主安排本阶段内的操作顺序与实现方式，平台建议步骤可按需替换。",
+}
+STAGES = ("review", "independent", "data_prepare", "repair", "smoke", "regression")
+
+
+def workflow(files, builtin=False):
+    info = header(files["SKILL.md"][0])
+    mode = info.get("run_mode", "hybrid")
+    if not isinstance(mode, str) or mode not in MODES:
+        raise ValueError("run_mode 请选择 managed、hybrid 或 skill")
+    caps, paths, browser, output = [info.get(k, {}) for k in ("capabilities", "stage_skills", "browser", "output")]
+    if not all(isinstance(v, dict) for v in (caps, paths, browser, output)):
+        raise ValueError("capabilities、stage_skills、browser、output 需为 YAML 映射")
+    if any(not isinstance(value, bool) for value in caps.values()):
+        raise ValueError("capabilities 各项须为 true 或 false")
+    if browser.get("driver", "agent") not in ("playwright", "computer-use", "agent") or browser.get("headless", True) is not True:
+        raise ValueError("请检查 browser.driver，平台 Playwright 使用无头模式")
+    for field, formats in (("testcase", ("json", "xlsx")), ("execution", ("json", "junit", "playwright")), ("report", ("html",))):
+        if field in output and output[field] not in formats:
+            raise ValueError(f"output.{field} 支持 {', '.join(formats)}")
+    for stage_name, path in paths.items():
+        if stage_name not in STAGES or not isinstance(path, str) or path not in files or not path.endswith("/SKILL.md"):
+            raise ValueError(f"stage_skills.{stage_name} 请指定包内子目录中的 SKILL.md")
+        manifest(files[path][0])
+    reuse = caps.get("session_reuse", builtin)
+    if caps.get("partial_repair") and not reuse:
+        raise ValueError("partial_repair 需要启用 session_reuse")
+    return dict(mode=mode, paths=paths, caps=caps, output=output, reuse=reuse,
+                repair=reuse and caps.get("partial_repair", builtin))
+
+
+def stage_instructions(profile, job, stage_name, instructions, reused):
+    from .requirement_qa import ExecutionBlocked
+
+    needs = {"review": ["requirement_analysis"], "independent": ["requirement_analysis"],
+             "data_prepare": ["data_preparation"], "repair": ["partial_repair"]}
+    execution = {"ui": ["ui_testing"], "api": ["api_testing"], "stress": ["api_testing"]}
+    required = needs.get(stage_name, execution.get(job["kind"], ["ui_testing", "api_testing"]))
+    if stage_name == "reply-review":
+        stage_name = "review"
+        required = needs["review"]
+    elif stage_name == "review":
+        required.append("testcase_generation")
+    for capability in required:
+        if profile["caps"].get(capability) is False:
+            raise ExecutionBlocked(f"当前 Skill 声明不支持 {capability}，请更换技能或调整任务范围。")
+    mode = profile["mode"]
+    entry = profile["paths"].get(stage_name)
+    if entry:
+        path = (Path(job["skillPath"]).parent / entry).as_posix()
+        instructions = instructions.replace(job["skillPath"], path).replace("$" + job["execution"]["skillName"], "")
+        if not reused or stage_name == "repair":
+            instructions = f"本阶段只读取技能入口 {path} 及相关资源。\n" + instructions
+    if mode == "managed":
+        instructions = instructions.replace("$" + job["execution"]["skillName"], "")
+    if not reused:
+        instructions = MODES[mode] + "平台范围、审批、证据、冻结清单与验收要求始终有效。\n" + instructions
+    if stage_name == "review" and profile["output"].get("testcase") == "xlsx":
+        instructions += "\n新增设计可交付到项目 artifacts/test_cases.xlsx 的首个工作表，首行使用平台原生中文字段。已有 JSON 时须同步更新 JSON，以 JSON 为准。"
+    if stage_name in ("smoke", "regression") and profile["output"].get("execution") in ("junit", "playwright"):
+        instructions += "\n把 JUnit 交付为批次目录 junit.xml。Playwright 使用 pytest-playwright，逐条保留 pytest_nodeid、实测结论和相对证据路径，供平台交叉核验。"
+    return instructions
+
+
+def import_design(root, project):
+    import json
+    from openpyxl import load_workbook
+    from .casefiles import check_rows, local_file
+    from .requirement_qa import ExecutionBlocked
+
+    base = root / "projects" / project
+    target = base / "cases" / "test_cases.json"
+    source = local_file(root, base / "artifacts" / "test_cases.xlsx")
+    if not source or target.exists():
+        return
+    if not target.resolve().is_relative_to(root.resolve()):
+        raise ExecutionBlocked("用例输出路径无效")
+    try:
+        with zipfile.ZipFile(source) as archive:
+            if sum(info.file_size for info in archive.infolist()) > EXPANDED_LIMIT:
+                raise ValueError("Excel 内容过大")
+        book = load_workbook(source, read_only=True, data_only=True)
+        try:
+            sheet = book.worksheets[0]
+            if (sheet.max_column or 0) > 128 or (sheet.max_row or 0) > 50000:
+                raise ValueError("Excel 范围过大")
+            rows = sheet.iter_rows(values_only=True)
+            columns = [str(v or "").strip() for v in next(rows)]
+            if "用例编号" not in columns or len(columns) != len(set(columns)):
+                raise ValueError("Excel 表头无效")
+            cases = []
+            for row in rows:
+                if not any(row):
+                    continue
+                case = {key: value for key, value in zip(columns, row) if key and value is not None}
+                for field in ("操作步骤", "预期结果"):
+                    if isinstance(case.get(field), str):
+                        case[field] = case[field].splitlines()
+                cases.append(case)
+            check_rows(cases, "用例编号", "用例标题")
+            content = json.dumps(dict(project_id=project, cases=cases), ensure_ascii=False, default=str)
+        finally:
+            book.close()
+    except Exception as exc:
+        raise ExecutionBlocked("无法转换测试用例，请检查首个工作表的用例编号及中文表头。") from exc
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("x", encoding="utf-8") as stream:
+        stream.write(content)

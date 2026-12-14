@@ -295,6 +295,10 @@ class Session:
                 returncode=self.process.returncode if self.process is not None else None,
                 process=self.process,
             )
+        except BaseException:
+            # A cancelled turn/start may have reached the server without returning an ID.
+            await self.close()
+            raise
         finally:
             self._active = None
 

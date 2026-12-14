@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import shlex
@@ -622,6 +623,7 @@ class Runner:
         preparing_data = False
         preparation_session_slot = {}
         formal_slot = {}
+        usage_ledger = {}
         managed_run = False
         selected_preparation = None
         deferred_preparation = []
@@ -898,7 +900,7 @@ class Runner:
                 instructions += """
 本批手机号已查重。qa-data-preparation.json 在准备结束后自动移除。正式执行用 qa_runtime.verified_phone(用例编号, index) 读取完整测试号码，index 取 test_data_register.json 中该用例 observed.行明细 的整数下标，逐行核对 masked。用临时 0600 文件或安全输入方式在 Computer Use 填写，立即清除临时文件，日志和报告仅显示脱敏值。不要因登记脱敏判阻塞，禁止猜测补全或临时换号。"""
             if not review_only and not repair and not (session_slot or {}).get("session"):
-                if (root / "qa_runtime.py").is_file():
+                if workflow["mode"] != "skill" and (root / "qa_runtime.py").is_file():
                     instructions += "\n重复页面步骤在获准使用 Playwright 时优先复用 qa_runtime.run_steps(page, [('click', selector), ('fill', selector, value), ('visible', selector), ('text', selector, expected)])。已配置数据库时，按唯一条件复用 check_record(connection, table, where, expected)，另存脱敏业务证据。"
                 if any(item.get("verifyBeforeRetry") for item in checkpoints.values()):
                     instructions += "\n先读 continuation-progress.json。verifyBeforeRetry 中的用例中断前已开始，必须先回查原业务记录，已生效时只补证据和剩余步骤，状态不明时登记阻塞，禁止重复提交。"
@@ -909,6 +911,9 @@ class Runner:
                 suite="smoke" if log_prefix == "smoke-retry" else job.get("regressionStage", job["suite"]),
                 repair=repair,
             )
+            skill_stage = log_prefix if log_prefix in ("independent", "reply-review") else stage
+            instructions = skill_library.stage_instructions(
+                workflow, job, skill_stage, instructions, bool((session_slot or {}).get("session")))
             policy = stage_config.get(stage)
             selected_model = policy.resolved_model(config.get("code"))
             selected_effort = policy.resolved_effort(config.get("effort"))
@@ -920,8 +925,14 @@ class Runner:
             audit_error = ""
             exit_code = None
             outcome = None
-            guard = execution_guard.Guard(self.store, job["id"], batch_id, policy, root)
-            audit_id = stage_audit.begin(
+            guard = execution_guard.Guard(self.store, job["id"], batch_id, policy, root, usage_ledger)
+            group_info = {}
+            if stage in ("smoke", "regression") and formal_slot.get("stage") == stage:
+                selected = casefiles.read_doc(root, root / "selected-cases.json")
+                if isinstance(selected, list):
+                    group_info = dict(groupSize=stage_config._integer("CHUANGLIAN_GROUP_SIZE", 10) if reuse_enabled else 0,
+                                      caseCount=len(selected), reused=bool(formal_slot.get("session")))
+            audit_id = stage_audit.try_begin(
                 self.store,
                 ticket_id=job["id"],
                 batch_id=batch_id,
@@ -932,6 +943,9 @@ class Runner:
                 effort=selected_effort,
                 token_budget=policy.token_budget,
                 metadata={
+                    **group_info,
+                    "skillMode": workflow["mode"],
+                    "skillEntry": workflow["paths"].get(skill_stage, "SKILL.md"),
                     "runtime": runtime,
                     "logPrefix": log_prefix,
                     "phase": phase_name,
@@ -949,7 +963,7 @@ class Runner:
                 permission_args = ["-s", "workspace-write"] if review_only else execution_permissions
                 shell_settings = []
                 if runtime == "codex" and not review_only and preparing_data and sys.platform == "darwin":
-                    if self.review_supported:
+                    if builtin_skill and self.review_supported:
                         permission_args = ["--approve-for-me"]
                     cache = json.dumps(str(root / ".unmanaged-playwright"), ensure_ascii=False)
                     shell_settings = ["-c", f"shell_environment_policy.set.PLAYWRIGHT_BROWSERS_PATH={cache}"]
@@ -958,6 +972,10 @@ class Runner:
                     if runtime == "codex"
                     else None
                 )
+                if reuse_enabled and not builtin_skill and not review_only and permission_args == ["-s", "workspace-write"]:
+                    if policy.sandbox == "workspace-write" and policy.approval_policy == "on-request":
+                        app_server_permissions = dict(sandbox="workspace-write", approvalPolicy="on-request",
+                                                      approvalsReviewer="user")
                 slot = session_slot if isinstance(session_slot, dict) else {}
                 existing_session = slot.get("session")
                 if repair:
@@ -970,7 +988,7 @@ class Runner:
                     uses_app_server = bool(
                         runtime == "codex"
                         and (preparing_data or (formal_slot.get("stage") == stage and not review_only))
-                        and stage_config.app_server_enabled()
+                        and reuse_enabled
                         and app_server_permissions is not None
                     )
                 if uses_app_server:
@@ -1088,6 +1106,9 @@ class Runner:
                     review_running = False
                 if review_stop:
                     raise requirement_qa.ExecutionBlocked(review_stop)
+                if audit_result == "passed" and stage == "review" and log_prefix not in ("independent", "reply-review"):
+                    if workflow["output"].get("testcase") == "xlsx":
+                        skill_library.import_design(root, project)
             except asyncio.CancelledError:
                 audit_result = "cancelled"
                 audit_error = "CANCELLED"
@@ -1134,8 +1155,9 @@ class Runner:
                     usage=audit_usage,
                     metadata=audit_metadata,
                 )
-                if not recorded and audit_result == "passed":
-                    raise requirement_qa.ExecutionBlocked("用量保存失败，请核对本次调用后再继续。")
+                guard.account()
+                if not recorded:
+                    logging.getLogger(__name__).warning("阶段审计写入失败，工单 %s 阶段 %s，已保留本轮内存预算", job["id"], stage)
 
         def check_execution_stage():
             if execution_stop:
@@ -1201,7 +1223,7 @@ class Runner:
                     deferred=deferred_preparation if task and task["mode"] == "execute"
                     and not task.get("preparationOnly") and not task.get("targetGroup") else None,
                     can_repair=lambda: (
-                        stage_config.repair_turn_enabled()
+                        workflow["repair"] and stage_config.repair_turn_enabled()
                         and preparation_session_slot.get("session") is not None
                     ),
                     max_repairs=stage_config.get("data_prepare").max_repairs,
@@ -1262,6 +1284,7 @@ class Runner:
                                        skillVersion=skill["version"], skillDigest=skill["digest"], pageDriver=skill["pageDriver"])
                 job["execution"] = config
                 builtin_skill = bool(skill["builtin"])
+                workflow = skill_library.workflow(skill_library.package_files(skill["content"]), builtin_skill)
                 job["skillPath"] = skill_library.stage(skill, root)
             except ValueError as exc:
                 raise requirement_qa.ExecutionBlocked(str(exc)) from exc
@@ -1452,6 +1475,8 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
             if not restoring_execution:
                 execution_resume.remember(self.store, job["id"], task, lease, root.name)
             heartbeat = asyncio.create_task(beat())
+            reuse_enabled = (runtime == "codex" and stage_config.app_server_enabled() and workflow["reuse"]
+                             and (not builtin_skill or self.review_supported) and (not task or task["mode"] == "execute"))
             execution_permissions = ["-s", "workspace-write"]
             instructions = prompt(project, job)
             continuation_note = ""
@@ -1715,8 +1740,7 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     result = await regression_worker.execute(root,job,phase_definitions,phase_prompt,run_stage,
                         stage,previous,checkpoints,manual_smoke,check_execution_stage,smoke_only=only_smoke,
                         prepare=prepare_stage, verify_preparation=verify_preparation,
-                        grouped=runtime == "codex" and stage_config.app_server_enabled()
-                        and "--approve-for-me" in execution_permissions)
+                        grouped=reuse_enabled)
                     observe_cases()
                 except (ValueError, OSError, KeyError, TypeError) as exc:
                     with suppress(ValueError, OSError, KeyError, TypeError):
@@ -1761,7 +1785,7 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     await invoke(instructions + f"""
 平台已合并和校验 {relative}/execution_result.json 及适用的 junit.xml。先使用绑定 Skill 为该原 run_id 完成冒烟对账、HTML 报告和证据包。内置工作流使用 finalize-execution，不再次执行业务冒烟或修改已经校验的冒烟结果。{next_step}""")
             elif not direct and not staged_smoke and not managed_run:
-                if manifest and runtime == "codex" and stage_config.app_server_enabled() and "--approve-for-me" in execution_permissions:
+                if manifest and reuse_enabled:
                     formal_slot["stage"] = "smoke" if job["suite"] == "smoke" else "regression"
                     size = stage_config._integer("CHUANGLIAN_GROUP_SIZE", 10)
                     remaining_cases = casefiles.read_doc(root, root / "selected-cases.json")

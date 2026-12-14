@@ -90,3 +90,24 @@ async def test_usage_dashboard_is_superadmin_only(platform):
     })
     assert member.status_code == 200
     assert (await client.get("/api/stage-usage", headers=HEADERS)).status_code == 403
+
+
+def test_ticket_usage_filters_attempts_and_csv(tmp_path):
+    store = Store(tmp_path)
+    with store.connect() as db:
+        db.execute("INSERT INTO tickets(submission,payload,created,updated,events) VALUES(?,?,0,0,'[]')",
+                   ('first', json.dumps(dict(title='订单', project='商城'))))
+        db.commit()
+    for ticket, batch, tokens in [(1, 1, 30), (1, 2, None), (2, 3, 70)]:
+        ident = stage_audit.begin(store, ticket_id=ticket, batch_id=batch, lease='lease', stage='smoke')
+        stage_audit.finish(store, ident, result='passed', usage=dict(status='reported', total_tokens=tokens),
+                           metadata=dict(groupSize=10, caseCount=5, reused=batch==2, runnerMode='app_server'))
+    assert len(stage_usage.summary(store)['byTicket']) == 2
+    result = stage_usage.summary(store, ticket_id=1)
+    assert result['byTicket'][0]['title'] == '订单'
+    assert result['tokens']['total_tokens'] == 30 and result['unknown'] == 1
+    group, = result['byGroupSize']
+    assert (group['cases'], group['perCase'], group['reused']) == (10, 6, 1)
+    assert {row['ticketId'] for row in result['recentAttempts']} == {1}
+    rows = stage_usage.export_csv(store, ticket_id=1).splitlines()[1:]
+    assert len(rows) == 2 and all(row.startswith('1,') for row in rows)

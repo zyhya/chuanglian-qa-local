@@ -2,6 +2,9 @@
 
 ## 2026-12-14
 
+- **提测单 Token 明细与执行保护**。团队工作区的超级管理员可从 Token 使用看板按提测单查看累计用量、未知调用、耗时与预算触限，筛选同步到阶段、模型、分组、最近调用和 CSV。分组按已上报的计划条次计算单条 Token。回合取消或异常时关闭会话。用量总数未知时，默认在 600 秒或 80 次工具调用后暂停，可用 CHUANGLIAN_UNKNOWN_SECONDS 和 CHUANGLIAN_UNKNOWN_TOOLS 调整。审计故障记日志，本轮内存继续累计已知用量，重启后只能恢复已写入的数据。
+- **Skill 适配**。团队与示例工作区同步上传提示与声明检查。SKILL.md 顶层 run_mode 支持 managed、hybrid（默认）、skill。stage_skills 可将 review、independent、data_prepare、repair、smoke、regression 映射到同包子目录的 SKILL.md。自定义包可声明 capabilities.session_reuse 和 partial_repair，按执行权限复用 Codex 会话。output.testcase 设为 xlsx 可从首表中文字段转换新设计，已有 JSON 优先。JUnit 和 pytest-playwright 证据仍需逐条 JSON 结果。示例工作区只模拟上传，真实用量仅团队工作区提供。148 项测试和前端构建通过，模拟 600 条按 10 条分组共 60 次，实际降耗待采样。本地 5186 已重启并核对首页资源和未登录接口权限，未部署线上。
+
 - **工单用量与执行恢复**。Runner 按已上报用量检查工单、批次阶段和单次调用预算。默认工单 50 万、单次 20 万 Token，可通过 CHUANGLIAN_TICKET_TOKEN_BUDGET 和 CHUANGLIAN_CALL_TOKEN_BUDGET 调整。相同操作连续失败三次、无进展 300 秒或工具调用 200 次时暂停。支持 CHUANGLIAN_IDLE_SECONDS 和 CHUANGLIAN_MAX_TOOLS。仅结束时上报的调用可能超出阈值。Windows 检查点兼容两种路径分隔符，续跑标出需要先回查的中断用例。
 - **分组测试与覆盖复核**。兼容 App Server 的平台分阶段测试与选定批次默认每组 10 条，可配置 CHUANGLIAN_GROUP_SIZE，同阶段复用线程，按增量记录用量并核对证据。新增 Playwright 操作和唯一记录回查助手。产品全量设计默认独立复核，可通过 CHUANGLIAN_INDEPENDENT_REVIEW=0 停用。用例评审可展开场景和对应编号。106 项专项与回归测试通过，前端构建通过，本机服务已重启，首页和静态资源版本已核对。实际业务降耗待实测。
 

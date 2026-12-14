@@ -81,3 +81,23 @@ def test_independent_coverage_and_helpers(monkeypatch):
         coverage_audit.independent_gaps(contract, rows, verdict)
     monkeypatch.setattr(qa_runtime, 'lookup', lambda *args, **kwargs: [{'state': 'ok'}])
     assert qa_runtime.check_record('test', 'courses', {'id': 1}, {'state': 'ok'})['matches'] == 1
+
+
+def test_unknown_usage_limits_and_memory_budget(tmp_path, monkeypatch):
+    import sqlite3
+    store = Store(tmp_path)
+    monkeypatch.setattr(store, 'connect', lambda: (_ for _ in ()).throw(sqlite3.OperationalError()))
+    monkeypatch.setenv('CHUANGLIAN_TICKET_TOKEN_BUDGET', '15')
+    args = (store, 1, 1, stage_config.get('smoke'), tmp_path, {})
+    guard = execution_guard.Guard(*args)
+    guard.started -= 601
+    with pytest.raises(execution_guard.Paused, match='600 秒'):
+        guard.check()
+    guard.started += 601
+    guard.tools = 80
+    with pytest.raises(execution_guard.Paused, match='80 次'):
+        guard.check()
+    guard.event({'usage': {'total_tokens': 15}})
+    guard.account()
+    with pytest.raises(execution_guard.Paused, match='工单'):
+        execution_guard.Guard(*args).check()

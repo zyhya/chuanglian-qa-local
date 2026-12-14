@@ -277,10 +277,10 @@ def test_invalid_skill_package(files):
     ("codex", "openai"), ("zcode", "anthropic"), ("zcode", "zhipu"),
     ("codex", "custom"), ("zcode", "custom"),
 ])
-async def test_worker_uses_the_selected_agent_model_and_files(tmp_path, monkeypatch, agent_type, provider):
+async def test_worker_uses_the_selected_agent_model_and_files(tmp_path, monkeypatch, agent_type, provider, python_runner_fixture):
     store = Store(tmp_path / "db")
     fields = submission(store)
-    cli = tmp_path / agent_type
+    cli = tmp_path / (agent_type + "-fixture.exe")
     # Capture the real CLI invocation and workspace without calling a paid model.
     cli.write_text(f"#!{sys.executable}\n" + """
 import json, os, sys
@@ -296,7 +296,16 @@ job = json.loads(Path("submission.json").read_text())
 profile = job["execution"]
 assert Path(job["skillPath"]).read_text().endswith("Read updated workflow.\\n")
 assert profile["skillName"] == "renamed-orders"
-assert "renamed-orders" in (sys.stdin.read() if args[0] == "exec" else Path(("review" if job["phase"] == "review" else "zcode") + "-instructions.md").read_text())
+prefix = "independent" if Path("independent-instructions.md").exists() else ("review" if job["phase"] == "review" else "zcode")
+text = sys.stdin.read() if args[0] == "exec" else Path(prefix + "-instructions.md").read_text()
+if "independent_review.json" in text and "coverage_contract.json" in text:
+    folder = Path("projects") / ("qa-" + str(job["id"])) / "artifacts"
+    audit = json.loads((folder / "coverage_audit.json").read_text())
+    checks = [dict(id=u["id"], status="covered", case_ids=["A001"], reason="fixture verified") for u in audit["units"]]
+    verdict = dict(contract_sha256=audit["contract_sha256"], cases_sha256=audit["cases_sha256"], checks=checks)
+    (folder / "independent_review.json").write_text(json.dumps(verdict))
+    sys.exit(0)
+assert "renamed-orders" in text
 if profile["engine"] not in ("codex","zcode"):
     engine = profile["engine"]
     if args[0] == "exec":
@@ -306,7 +315,8 @@ if profile["engine"] not in ("codex","zcode"):
         assert 'model_providers.qa_' + engine + '.base_url="' + expected + '"' in args
     else:
         path = Path(os.environ["ZCODE_PERSONAL_PROVIDER_CONFIG_FILE"])
-        assert S_IMODE(path.stat().st_mode) == 0o600
+        if os.name != "nt":
+            assert S_IMODE(path.stat().st_mode) == 0o600
         conf = json.loads(path.read_text())["config"]
         rule = conf["providerConfigRules"]["providerRules"][0]["config"]
         assert rule["access"]["apiKey"] == "fixture-secret"
@@ -336,7 +346,7 @@ if job["phase"] == "review":
     from coverage_fixture import write
     write(Path.cwd(), "qa-" + str(job["id"]))
 Path(job["phase"] + "-observed").write_text(profile["agentType"])
-""".replace("TEST_PATHS", repr([str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)])))
+""".replace("TEST_PATHS", repr([str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)])), encoding="utf-8")
     cli.chmod(0o700)
     monkeypatch.setenv("CHUANGLIAN_CODEX_BIN", str(cli if agent_type == "codex" else tmp_path / "absent"))
     monkeypatch.setenv("CHUANGLIAN_ZCODE_BIN", str(cli if agent_type == "zcode" else tmp_path / "absent"))
@@ -575,3 +585,39 @@ def test_failure_report_uses_matching_batch_and_case(tmp_path):
     write("execution_result", [], "another-run")
     with pytest.raises(ValueError, match="批次"):
         report_failures(path, 7)
+
+
+def test_custom_workflow_stages_and_compatibility(tmp_path):
+    from backend.requirement_qa import ExecutionBlocked
+    data = MANIFEST.replace(b'metadata:', b'''run_mode: skill
+stage_skills: {smoke: ui/SKILL.md}
+capabilities: {session_reuse: true, partial_repair: true, api_testing: false}
+browser: {driver: playwright, headless: true}
+metadata:''')
+    with pytest.raises(ValueError, match='stage_skills'):
+        skill_library.prepare('invalid.md', data)
+    package = archive([('SKILL.md', data), ('ui/SKILL.md', MANIFEST)])
+    _, _, _, packed = skill_library.prepare('workflow.zip', package)
+    profile = skill_library.workflow(skill_library.package_files(packed))
+    assert profile['reuse'] and profile['repair'] and skill_library.page_driver(packed) == 'playwright'
+    job = dict(kind='ui', skillPath='main/SKILL.md', execution=dict(skillName='main'))
+    text = skill_library.stage_instructions(profile, job, 'smoke', '$main main/SKILL.md', False)
+    assert 'main/ui/SKILL.md' in text and '$main' not in text
+    with pytest.raises(ExecutionBlocked, match='api_testing'):
+        skill_library.stage_instructions(profile, dict(job, kind='api'), 'smoke', '', False)
+
+
+def test_import_skill_excel_preserves_native_json(tmp_path):
+    from openpyxl import Workbook
+    base = tmp_path / 'projects' / 'qa-1'
+    (base / 'artifacts').mkdir(parents=True)
+    book = Workbook()
+    book.active.append(['用例编号', '用例标题', '操作步骤', '预期结果'])
+    book.active.append(['A1', '保存', '输入\n提交', '成功'])
+    book.save(base / 'artifacts' / 'test_cases.xlsx')
+    skill_library.import_design(tmp_path, 'qa-1')
+    path = base / 'cases' / 'test_cases.json'
+    assert json.loads(path.read_text('utf8'))['cases'][0]['操作步骤'] == ['输入', '提交']
+    path.write_text('[]')
+    skill_library.import_design(tmp_path, 'qa-1')
+    assert path.read_text() == '[]'

@@ -50,12 +50,21 @@ type Summary = {
   tokens: TokenValues;
   budgetExceeded: number;
   averageWallMs: number | null;
+  byTicket: Array<Group & { ticket_id: string; title: string; project: string; wallMs: number | null }>;
   byStage: Group[];
+  byGroupSize: Array<{
+    stage: string; provider: string; model: string; effort: string; runnerMode: string;
+    groupSize: number; attempts: number; reused: number; cases: number; unknown: number;
+    tokens: number | null; perCase: number | null; wallMs: number | null;
+  }>;
   byModel: Group[];
   recentAttempts: Attempt[];
 };
 
 const days = ref(30);
+const ticketId = ref("");
+const query = computed(() => `days=${days.value}` + (ticketId.value ? `&ticket_id=${ticketId.value}` : ""));
+let requestId = 0;
 const data = ref<Summary | null>(null);
 const loading = ref(false);
 const error = ref("");
@@ -76,18 +85,20 @@ const formatTime = (value: number | null | undefined) => value == null ? "" : ne
 const totalTokens = computed(() => data.value?.tokens.total_tokens ?? null);
 
 async function load() {
+  const current = ++requestId;
   loading.value = true;
   error.value = "";
   try {
-    data.value = await api(`stage-usage?days=${days.value}`) as Summary;
+    const response = await api(`stage-usage?${query.value}`) as Summary;
+    if (current === requestId) data.value = response;
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : "无法读取用量数据";
+    if (current === requestId) error.value = reason instanceof Error ? reason.message : "无法读取用量数据";
   } finally {
-    loading.value = false;
+    if (current === requestId) loading.value = false;
   }
 }
 
-watch(days, () => { void load(); });
+watch(query, () => { data.value = null; void load(); });
 onMounted(() => { void load(); });
 </script>
 
@@ -95,10 +106,11 @@ onMounted(() => { void load(); });
 <section class="panel usage-dashboard" aria-label="Token 使用看板">
   <header class="usage-header">
     <div>
-      <h2>阶段 Token 使用</h2>
-      <p>按执行阶段、模型与推理强度查看 Token、耗时和预算触限情况。缺失用量保持为“未知”，不会按 0 计入合计。</p>
+      <h2>Token 使用</h2>
+      <p>按提测单、执行阶段、模型与推理强度查看 Token、耗时和预算触限情况。缺失用量保持为“未知”，不会按 0 计入合计。</p>
     </div>
     <div class="usage-actions">
+      <button v-if="ticketId" type="button" class="btn" @click="ticketId = ''">提测单 #{{ ticketId }} · 返回全部</button>
       <label class="usage-range">统计范围
         <select v-model.number="days" aria-label="统计天数">
           <option :value="7">最近 7 天</option>
@@ -110,7 +122,7 @@ onMounted(() => { void load(); });
       <button class="btn" type="button" :disabled="loading" @click="load">
         <RefreshCw :size="15" :class="{ spinning: loading }" />{{ loading ? "读取中…" : "刷新" }}
       </button>
-      <a class="btn" :href="`/api/stage-usage/export.csv?days=${days}`">
+      <a class="btn" :href="`/api/stage-usage/export.csv?${query}`">
         <Download :size="15" />导出 CSV
       </a>
     </div>
@@ -119,7 +131,7 @@ onMounted(() => { void load(); });
   <p v-else-if="!data && loading" class="usage-empty" role="status">正在读取执行用量…</p>
   <template v-else-if="data">
     <div class="usage-kpis">
-      <article class="usage-kpi"><span>执行尝试</span><strong>{{ formatNumber(data.attempts) }}</strong><small>已上报 {{ data.reported }} · 未知 {{ data.unknown }}</small></article>
+      <article class="usage-kpi"><span>执行尝试</span><strong>{{ formatNumber(data.attempts) }}</strong><small>已上报 {{ data.reported }} · 未知 {{ data.unknown }}（{{ data.attempts ? (100 * data.unknown / data.attempts).toFixed(1) : 0 }}%）</small></article>
       <article class="usage-kpi"><span>总 Token</span><strong>{{ formatNumber(totalTokens) }}</strong><small>仅汇总已上报用量</small></article>
       <article class="usage-kpi"><span>预算触限</span><strong :class="{ danger: data.budgetExceeded > 0 }">{{ formatNumber(data.budgetExceeded) }}</strong><small>工单、阶段或单次调用触限</small></article>
       <article class="usage-kpi"><span>平均耗时</span><strong>{{ formatDuration(data.averageWallMs) }}</strong><small>已完成尝试</small></article>
@@ -127,6 +139,19 @@ onMounted(() => { void load(); });
     <div class="usage-token-strip">
       <div v-for="field in tokenFields" :key="field"><span>{{ tokenLabels[field] }}</span><b>{{ formatNumber(data.tokens[field]) }}</b></div>
     </div>
+    <article class="usage-block recent-block">
+      <h3>按提测单</h3>
+      <div class="usage-table-wrap ticket-usage"><table class="usage-table">
+        <thead><tr><th>提测单 / 项目</th><th>调用</th><th>总 Token</th><th>输入 / 缓存输入 / 输出</th><th>未知调用</th><th>累计耗时</th><th>预算触限</th><th></th></tr></thead>
+        <tbody><tr v-for="row in data.byTicket" :key="row.ticket_id">
+          <td>#{{ row.ticket_id }} {{ row.title }}<small>{{ row.project }}</small></td><td>{{ row.attempts }}</td>
+          <td><b>{{ formatNumber(row.tokens.total_tokens) }}</b></td>
+          <td>{{ formatNumber(row.tokens.input_tokens) }} / {{ formatNumber(row.tokens.cached_input_tokens) }} / {{ formatNumber(row.tokens.output_tokens) }}</td>
+          <td>{{ row.unknown }}</td><td>{{ formatDuration(row.wallMs) }}</td><td>{{ row.budgetExceeded }}</td>
+          <td><button v-if="!ticketId" type="button" class="btn" @click="ticketId = row.ticket_id">查看明细</button></td>
+        </tr><tr v-if="!data.byTicket.length"><td colspan="8" class="usage-empty-cell">所选范围内暂无提测单用量记录</td></tr></tbody>
+      </table></div>
+    </article>
     <div class="usage-grid">
       <article class="usage-block">
         <h3>按阶段</h3>
@@ -143,6 +168,18 @@ onMounted(() => { void load(); });
         </tbody></table></div>
       </article>
     </div>
+    <article class="usage-block recent-block">
+      <h3>冒烟与回归分组对比</h3>
+      <div class="usage-table-wrap"><table class="usage-table">
+        <thead><tr><th>阶段 / 执行器</th><th>模型 / 强度</th><th>组大小</th><th>调用 / 复用</th><th>计划条次</th><th>总 Token</th><th>每条 Token</th><th>未知调用</th><th>累计耗时</th></tr></thead>
+        <tbody><tr v-for="(row, index) in data.byGroupSize" :key="index">
+          <td>{{ row.stage }} / {{ row.runnerMode }}</td><td>{{ row.provider }} / {{ row.model || '默认' }} / {{ row.effort || '默认' }}</td>
+          <td>{{ row.groupSize || '整批' }}</td><td>{{ row.attempts }} / {{ row.reused }}</td><td>{{ row.cases }}</td>
+          <td>{{ formatNumber(row.tokens) }}</td><td>{{ formatNumber(row.perCase) }}</td><td>{{ row.unknown }}</td><td>{{ formatDuration(row.wallMs) }}</td>
+        </tr></tbody>
+      </table></div>
+      <small>统计已结束的调用，重试重复计入。每条 Token 按有用量记录的计划条次计算。</small>
+    </article>
     <article class="usage-block recent-block">
       <h3>最近执行</h3>
       <div class="usage-table-wrap"><table class="usage-table"><thead><tr><th>时间</th><th>工单/阶段</th><th>模型</th><th>结果</th><th>耗时</th><th>Token</th><th>用量状态</th></tr></thead><tbody>
@@ -177,6 +214,8 @@ onMounted(() => { void load(); });
 .usage-block { min-width:0; border:1px solid #e5e8f0; border-radius:9px; overflow:hidden; }
 .usage-block h3 { margin:0; padding:13px 16px; background:#f8f9fc; border-bottom:1px solid #e5e8f0; font-size:14px; }
 .recent-block { margin:16px 24px 24px; }
+.ticket-usage { max-height:360px; }
+.ticket-usage td:first-child { white-space:normal; min-width:180px; }
 .usage-table-wrap { overflow-x:auto; }
 .usage-table { width:100%; border-collapse:collapse; min-width:610px; font-size:12px; }
 .usage-table th, .usage-table td { padding:10px 12px; border-bottom:1px solid #edf0f5; text-align:left; vertical-align:top; white-space:nowrap; }
