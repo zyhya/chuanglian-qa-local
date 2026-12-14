@@ -3,6 +3,7 @@ import { computed, ref, watch } from "vue";
 import { FolderPlus, Layers, Upload } from "lucide-vue-next";
 import Modal from "./Modal.vue";
 import CaseImport from "./CaseImport.vue";
+import ProductCaseScript from "./ProductCaseScript.vue";
 import { catalogPage, type CatalogPage } from "./productCases";
 import { changed, saveSuite, text, type Revision, type Suite } from "./quality";
 import type { Catalog, Entry } from "./catalog";
@@ -13,7 +14,9 @@ const p = defineProps<{
   catalog: Catalog;
   product: Entry;
   revision?: string;
+  scriptAdmin?: boolean;
 }>();
+const scriptCase = ref<Revision>();
 const tab = ref<"cases" | "suites">("cases"),
   data = ref<CatalogPage>(),
   page = ref(1),
@@ -238,6 +241,9 @@ function sourceHref(s: Revision["source"]) {
                     <strong>预期结果</strong>
                     <p>{{ text(r.definition["预期结果"]) }}</p>
                     <p v-if="r.tags.length">{{ r.tags.join(" · ") }}</p>
+                    <button v-if="r.approved && scriptAdmin" class="text-btn" type="button" @click="scriptCase = r">
+                      {{ r.scriptBound ? "编辑脚本绑定" : "配置已审核脚本" }}
+                    </button>
                     <div v-if="history.length">
                       <strong>历史修订</strong>
                       <p v-for="h in history" :key="h.id">
@@ -257,6 +263,7 @@ function sourceHref(s: Revision["source"]) {
               <td>
                 第 {{ r.version }} 版
                 <small v-if="releasedVersion">{{ releasedVersion }} 上线</small>
+                <small v-if="r.scriptBound">已绑定脚本</small>
               </td>
               <td>
                 <a v-if="r.source.ticket" :href="sourceHref(r.source)">{{
@@ -313,6 +320,10 @@ function sourceHref(s: Revision["source"]) {
     :product="product"
     @close="importing = false"
     @done="imported"
+  />
+  <ProductCaseScript v-if="scriptCase" :space="space" :product-id="product.id" :revision="scriptCase"
+    :environments="catalog.environments.filter(env => env.productId === product.id && env.enabled)"
+    @close="scriptCase = undefined" @saved="message => { notice = message; scriptCase = undefined; refresh++; }"
   />
   <Modal
     v-if="editing"

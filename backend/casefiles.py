@@ -9,7 +9,7 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from defusedxml import ElementTree
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 
@@ -18,6 +18,56 @@ from . import test_data
 STATUSES = {"已通过", "未通过", "阻塞", "待执行"}
 WORKBOOKS = {"cases": "test_cases.xlsx", "defects": "defects.xlsx"}
 DOWNLOADS = {**WORKBOOKS, "evidence": "evidence.zip", "html": "report.html"}
+
+
+def approved_case_workbook(root, project, kind, definitions, outcomes):
+    """Export the frozen definitions with observed statuses using the workflow template."""
+    template = Path(__file__).with_name("assets") / f"case-template-{kind}.xlsx"
+    book = load_workbook(template)
+    artifact = root / "projects" / project / "artifacts"
+    output = artifact / WORKBOOKS["cases"]
+    if output.resolve() != root.resolve() / "projects" / project / "artifacts" / output.name:
+        raise ValueError("用例 Excel 的输出路径无效")
+    artifact.mkdir(parents=True, exist_ok=True)
+    statuses = {row["case_id"]: row["status"] for row in outcomes}
+
+    def fill(sheet, rows):
+        headers = [cell.value for cell in sheet[1]]
+        styles = [cell._style for cell in sheet[2]]
+        height = sheet.row_dimensions[2].height
+        for index, definition in enumerate(rows, 2):
+            values = definition | {"用例状态": statuses.get(definition["用例编号"], "待执行")}
+            for column, (header, style) in enumerate(zip(headers, styles), 1):
+                value = values.get(header, "")
+                if isinstance(value, list):
+                    value = "\n".join(f"{n}. {part}" for n, part in enumerate(value, 1))
+                elif not isinstance(value, str):
+                    value = json.dumps(value, ensure_ascii=False)
+                cell = sheet.cell(index, column)
+                cell.value = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", value)[:32767]
+                cell.data_type = "s"
+                cell._style = style
+            sheet.row_dimensions[index].height = height
+        sheet.auto_filter.ref = sheet.dimensions
+
+    sheet = book.active
+    smoke = [d for d in definitions if str(d.get("备注", "")).startswith("【冒烟】")]
+    try:
+        if smoke:
+            smoke_sheet = book.copy_worksheet(sheet)
+            smoke_sheet.title = "冒烟用例"
+            smoke_sheet.freeze_panes = "A2"
+            fill(smoke_sheet, smoke)
+        fill(sheet, definitions)
+        with tempfile.NamedTemporaryFile(dir=artifact, suffix=".xlsx", delete=False) as file:
+            pending = Path(file.name)
+        try:
+            book.save(pending)
+            pending.replace(output)
+        finally:
+            pending.unlink(missing_ok=True)
+    finally:
+        book.close()
 
 
 def defect_workbook(records):

@@ -4,10 +4,11 @@ import hashlib
 import json
 import shutil
 import tempfile
+from itertools import groupby
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
-from . import casefiles, execution_reports, execution_resume, regression, skill_reports, stage_config
+from . import case_scripts, casefiles, execution_reports, execution_resume, regression, skill_reports, stage_config
 from .requirement_qa import ExecutionBlocked
 
 
@@ -147,7 +148,7 @@ async def execute_groups(root, batch, plan, todo, kept, instructions, invoke, ch
 
 
 async def execute(root, job, definitions, instructions, invoke, stage, previous, checkpoints, manual, check, *,
-                  smoke_only=False, prepare=None, verify_preparation=None, grouped=False):
+                  smoke_only=False, prepare=None, verify_preparation=None, grouped=False, scripts=None, redact=None):
     project = f"qa-{job['id']}"
     auto, smoke = regression.split(definitions)
     folder = root / "reports" / project
@@ -171,6 +172,8 @@ async def execute(root, job, definitions, instructions, invoke, stage, previous,
         if suite == "regression" and smoke:
             plan["parent_run_id"] = smoke_id
         existing = casefiles.read_doc(root, batch / "execution_manifest.json")
+        if scripts and existing != plan:
+            case_scripts.apply_manifest(plan, scripts, job["kind"])
         if existing and existing != plan:
             raise ExecutionBlocked("已保存的执行范围与回归快照不一致。")
         write(batch,"execution_manifest.json",plan)
@@ -219,7 +222,21 @@ async def execute(root, job, definitions, instructions, invoke, stage, previous,
             if manual:
                 suffix += "冒烟阶段已人工验收，保持原始实测状态。"
             size = stage_config._integer("CHUANGLIAN_GROUP_SIZE", 10) if grouped else 0
-            if size and len(todo) > size:
+            scripted = {row["case_id"] for row in plan["cases"] if row.get("approved_script")}
+            if scripted & {row["用例编号"] for row in todo}:
+                completed = list(kept)
+                uncertain = set(checkpoints.get(run, {}).get("verifyBeforeRetry", []))
+                for is_scripted, segment in groupby(todo, lambda row: row["用例编号"] in scripted):
+                    segment = list(segment)
+                    if is_scripted:
+                        await case_scripts.execute(root, batch, job, plan, segment, completed, prepared, uncertain, check, redact)
+                    else:
+                        await execute_groups(root, batch, plan, segment, completed, instructions + suffix, invoke, check, size)
+                    measured = casefiles.scoped_results(root, plan, partial=True)
+                    if not measured:
+                        raise ExecutionBlocked("本组执行缺少可核验的结果")
+                    completed = measured["rows"]
+            elif size and len(todo) > size:
                 await execute_groups(root, batch, plan, todo, kept, instructions + suffix, invoke, check, size)
             else:
                 await invoke(instructions + suffix, log_prefix=run)
@@ -246,6 +263,8 @@ async def execute(root, job, definitions, instructions, invoke, stage, previous,
         stage(suite, "done" if finished and (passed or suite == "regression") else "blocked")
         if finished:
             stage("report", "in_progress")
+            if scripts:
+                casefiles.approved_case_workbook(root, project, job["kind"], redact.fields(definitions), rows)
             publish_report(root, batch, plan, counts, rows, cases, job["title"])
             stage("report", "done")
         if suite == "smoke" and passed and not smoke_only:

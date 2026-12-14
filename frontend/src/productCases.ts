@@ -21,6 +21,8 @@ export type CaseEntry = {
   releasedVersion?: string;
   history: Pick<Revision, "id" | "version" | "source">[];
 };
+export const demoCaseScriptKey = (product: number, revision: number) =>
+  `chuanglian.qa.demo.products/${product}/case-scripts/${revision}`;
 export type CatalogPage = {
   items: CaseEntry[];
   total: number;
@@ -118,7 +120,7 @@ export async function catalogPage(
   page = Math.min(page, Math.max(1, Math.ceil(rows.length / size)));
   return {
     items: rows.slice((page - 1) * size, page * size).map((current) => ({
-      current,
+      current: { ...current, scriptBound: localStorage.getItem(demoCaseScriptKey(pid, current.id)) !== null },
       releasedVersion: b.heads?.[current.item]?.release,
       history: b.cases
         .filter((r) => r.item === current.item && r.id !== current.id)

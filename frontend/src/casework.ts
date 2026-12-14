@@ -19,6 +19,7 @@ export type Outcome = {
   expected_result?: string;
   reason?: string;
   evidence?: unknown;
+  execution_source?: "approved-script";
   data_bindings?: DataBinding[];
   execution_status?: string;
   sourceRef?: string;

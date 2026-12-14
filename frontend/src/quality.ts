@@ -15,6 +15,7 @@ export type Revision = {
   tags: string[];
   source: { ticket: number | null; ref: string; code: string; file?: string };
   approved?: boolean;
+  scriptBound?: boolean;
 };
 export type Suite = {
   id: number;

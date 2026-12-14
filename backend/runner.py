@@ -12,7 +12,7 @@ import tempfile
 from contextlib import ExitStack, closing, suppress
 from pathlib import Path
 
-from . import execution_guard, app_server, cli_process, data_preparation, feishu_prototype, preparation_browser, runner_session, smoke_design, stage_audit, stage_config, test_data
+from . import execution_guard, app_server, case_scripts, cli_process, data_preparation, feishu_prototype, preparation_browser, runner_session, smoke_design, stage_audit, stage_config, test_data
 from uuid import uuid4
 
 from .store import Store, now
@@ -1614,6 +1614,10 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                 definitions = task["cases"] if task else approved_design
                 if definitions is None:
                     definitions = casefiles.native_rows(root, design_file, "cases", project)
+                scripts = {}
+                if not task:
+                    with quality.transaction(self.store) as db:
+                        scripts = case_scripts.select(db, job, definitions)
                 data_scope = test_data.context(project, job, definitions)
                 regression_worker.write(root, test_data.CONTEXT, data_scope)
                 data_check = root / "qa_test_data.py"
@@ -1679,7 +1683,7 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     "如需要在 questions.json 留执行备注，标 kind=case_execution，并填写准确的 case_ids。"
                 )
                 managed_run = bool(job.get("productId") and not task
-                                   and any(data_scope["plans"].values())
+                                   and (any(data_scope["plans"].values()) or scripts)
                                    and (not restoring_execution or previous_job.get("platformDataPreparation")))
                 if managed_run:
                     job["platformDataPreparation"] = True
@@ -1758,7 +1762,7 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     result = await regression_worker.execute(root,job,phase_definitions,phase_prompt,run_stage,
                         stage,previous,checkpoints,manual_smoke,check_execution_stage,smoke_only=only_smoke,
                         prepare=prepare_stage, verify_preparation=verify_preparation,
-                        grouped=reuse_enabled)
+                        grouped=reuse_enabled, scripts=scripts, redact=redact)
                     observe_cases()
                 except (ValueError, OSError, KeyError, TypeError) as exc:
                     with suppress(ValueError, OSError, KeyError, TypeError):

@@ -478,7 +478,7 @@ def restore_reports(previous, root, project, suite, selection, saved, *, smoke_r
             raise ValueError("已回传用例的证据缺失，请核对原批次后开启新批次。")
         remaining = [r["case_id"] for r in manifest["cases"] if r["case_id"] not in finished]
         preserved[folder.name] = {"completed": completed, "remaining": remaining}
-        if not smoke_retry:
+        if not smoke_retry or any(row.get("approved_script") for row in manifest["cases"]):
             states = case_activity.observe_batch(previous, manifest)
             uncertain = [code for code in remaining if states.get(code, {}).get("status") in
                          (case_activity.STARTED, case_activity.EVIDENCE)]

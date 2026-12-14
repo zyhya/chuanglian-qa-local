@@ -155,6 +155,74 @@ async def test_direct_flow(platform,smoke,fail):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("selected,scenario", [
+    ({"S1", "S2", "R"}, "pass"), ({"S1", "R"}, "pass"),
+    ({"S1", "S2", "R"}, "drift"), ({"S1", "S2", "R"}, "fail"),
+])
+async def test_reviewed_scripts_run_through_the_normal_regression_queue(platform, monkeypatch, tmp_path, selected, scenario):
+    client, store = platform
+    await login(client)
+    tid, body = seed(store)
+    assets = tmp_path / "reviewed-assets"
+    assets.mkdir()
+    monkeypatch.setenv("CHUANGLIAN_APPROVED_SCRIPT_DIR", str(assets))
+    script = assets / "test_data.py"
+    script.write_text(
+        "import json, os\nfrom pathlib import Path\n\n"
+        "def test_current_target():\n"
+        "    case = json.loads(Path(os.environ['QA_CASE_INPUT']).read_text())\n"
+        "    assert case['target'] == 'https://fixture.example.test'\n"
+        "    assert case['case_id'] in {'S1', 'S2', 'R'} and case['version'] == 'V2'\n"
+        + ("    assert case['case_id'] != 'S1', '样本数量不符'\n" if scenario == "fail" else ""),
+        encoding="utf-8",
+    )
+    with quality.transaction(store, True) as db:
+        ticket = json.loads(quality.ticket_row(db, tid)["payload"])
+        definitions = [json.loads(row[0]) for row in db.execute(
+            "SELECT definition FROM ticket_cases WHERE ticket_id=? ORDER BY code", (tid,)
+        )]
+        definitions = [d for d in definitions if d["用例编号"] in selected]
+        revisions = quality.save_revisions(db, tid, "review", ticket, definitions, [])
+    for revision in revisions:
+        response = await client.put(
+            f"/api/products/{ticket['productId']}/case-scripts/{revision}", headers=HEADERS,
+            json={"path": "test_data.py", "node": "test_current_target", "environmentId": body["environmentIds"][0]},
+        )
+        assert response.status_code == 200, response.text
+        assert len(response.json()["digest"]) == 64
+    if scenario == "drift":
+        script.write_text("def test_current_target(): raise AssertionError('不得执行变更后的脚本')", encoding="utf-8")
+    response = await client.post(f"/api/tickets/{tid}/regressions", json=body, headers=HEADERS)
+    assert response.status_code == 201, response.text
+    child = response.json()["ticket"]["id"]
+    runner = fake_runner(store)
+    await runner.execute(*store.claim())
+    result = (await client.get(f"/api/tickets/{child}")).json()
+    if scenario == "drift":
+        assert result["status"] == "blocked", result["result"]
+        assert not (store.directory / "seen").exists()
+        reg = next((store.directory / "runs").glob(f"qa-{child}-*/reports/*/*/execution_result.json"))
+        assert all("脚本内容已变化" in row["reason"] for row in json.loads(reg.read_text())["cases"])
+    elif scenario == "fail":
+        assert result["status"] == "failed" and result["result"]["counts"]["failed"] == 1
+        assert not (store.directory / "seen").exists()
+        batch = next((store.directory / "runs").glob(f"qa-{child}-*/reports/*/*-smoke/execution_result.json"))
+        failed = next(r for r in json.loads(batch.read_text())["cases"] if r["status"] == "未通过")
+        assert failed["case_id"] == "S1" and "样本数量不符" in failed["actual_result"]
+    else:
+        assert result["status"] == "passed", result["result"]
+        assert result["result"]["counts"]["passed"] == 3
+        log = store.directory / "seen"
+        if len(selected) == 3:
+            assert not log.exists()
+        else:
+            assert log.read_text().splitlines() == ["smoke S2"]
+        batch = next((store.directory / "runs").glob(f"qa-{child}-*/reports/*/*-regression/execution_result.json"))
+        rows = json.loads(batch.read_text())["cases"]
+        assert {r["case_id"] for r in rows if r.get("execution_source") == "approved-script"} == selected
+
+
+@pytest.mark.anyio
 async def test_configuration_and_snapshot(platform):
     _,store=platform
     tid,body=seed(store,False)

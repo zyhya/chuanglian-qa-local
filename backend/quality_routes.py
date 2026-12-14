@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from . import (
     case_imports,
+    case_scripts,
     casefiles,
     defect_analysis,
     defects,
@@ -94,6 +95,13 @@ class AnalysisRequest(BaseModel):
     revision: int = Field(ge=0)
     gitRepo: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)] | None = None
     gitRef: str | None = Field(default=None, max_length=200)
+
+
+class CaseScript(BaseModel):
+    enabled: bool = True
+    environmentId: int = Field(default=0, ge=0, lt=2**63)
+    path: str = Field(default="", max_length=300)
+    node: str = Field(default="", max_length=200)
 
 
 class Target(BaseModel):
@@ -211,6 +219,20 @@ def routes(same_origin, require_user):
     def suites(pid: int, request: Request):
         with errors(), q.transaction(request.app.state.store) as db:
             return q.suite_options(db, pid)
+
+    @api.get("/products/{pid}/case-scripts/{rid}")
+    def case_script(pid: int, rid: int, request: Request, user: CurrentUser):
+        if user["role"] != "superadmin":
+            raise HTTPException(403, "仅超级管理员可管理已审核脚本绑定")
+        with errors(), q.transaction(request.app.state.store) as db:
+            return case_scripts.binding(db, pid, rid)
+
+    @api.put("/products/{pid}/case-scripts/{rid}", dependencies=write)
+    def bind_case_script(pid: int, rid: int, body: CaseScript, request: Request, user: CurrentUser):
+        if user["role"] != "superadmin":
+            raise HTTPException(403, "仅超级管理员可管理已审核脚本绑定")
+        with errors(), q.transaction(request.app.state.store, True) as db:
+            return case_scripts.save(db, pid, rid, body, user["username"])
 
     @api.get("/products/{pid}/versions/{vid}/release")
     def release_preview(pid: int, vid: int, request: Request):

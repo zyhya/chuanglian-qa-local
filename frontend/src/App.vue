@@ -562,7 +562,7 @@ const configKinds = computed(() =>
   form.value
     ? "projects,products,environments,models,agents"
     : selectedId.value && ["report","runs","defects"].includes(ticketSection.value) ? "projects,products,environments"
-    : catalogKind.value === "products" ? "products,projects"
+    : catalogKind.value === "products" ? (libraryPage.value ? "products,projects,environments" : "products,projects")
     : catalogKind.value === "environments" ? "environments,products,projects"
     : (catalogKind.value === "agents" || catalogKind.value === "models")
       ? "agents,models"
@@ -1509,7 +1509,8 @@ async function logout() {
           @filter="(k) => navigate('tickets', k)"
         />
         <ProductLibrary v-if="libraryPage && currentProduct && (demo || catalogReady) && !teamUnavailable"
-          :key="space+'-'+currentProduct.id" :space="space" :catalog="catalog" :product="currentProduct" :revision="revisions.library" />
+          :key="space+'-'+currentProduct.id" :space="space" :catalog="catalog" :product="currentProduct" :revision="revisions.library"
+          :script-admin="demo || user?.role === 'superadmin'" />
         <ProductDatasets
           v-else-if="datasetsPage && currentProduct && (demo || catalogReady) && !teamUnavailable"
           :key="space+'-'+currentProduct.id" :space="space" :product="currentProduct"

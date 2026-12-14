@@ -617,6 +617,7 @@ onBeforeUnmount(() => {
                   <dt>{{ liveDetail ? "上次原因" : "原因" }}</dt><dd>{{ previousFeedback.reason }}</dd>
                 </template>
                 <template v-if="show(detail.outcome.evidence)"><dt>执行证据</dt><dd>{{ show(detail.outcome.evidence) }}</dd></template>
+                <template v-if="detail.outcome.execution_source === 'approved-script'"><dt>执行方式</dt><dd>已审核脚本</dd></template>
                 <template v-if="detail.outcome.data_bindings?.length">
                   <dt>本批测试数据</dt><dd><div v-for="binding in detail.outcome.data_bindings" :key="binding.key + '/' + binding.environment_id">
                     {{ binding.key }} · 环境 #{{ binding.environment_id }} · 记录 {{ binding.record_id }}

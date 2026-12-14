@@ -232,6 +232,9 @@ def catalog(db, product, page, size, search, module, terminal, tag):
     current = {
         r["id"]: r for r in q.read_revisions(db, product, [r["id"] for r in visible])
     }
+    for row in db.execute("SELECT revision FROM qa_case_scripts WHERE revision IN (SELECT value FROM json_each(?))",
+                          (q.encode(list(current)),)):
+        current[row["revision"]]["scriptBound"] = True
     history = defaultdict(list)
     for old in db.execute(
         """SELECT id,item,version,source FROM qa_revisions WHERE item IN
