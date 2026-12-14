@@ -3,12 +3,15 @@ import { computed, ref, watch } from "vue";
 import { Download, Filter, Search } from "lucide-vue-next";
 import {
   actionNames,
+  batchIssueActions,
   dismissedFrom,
   issueActions,
   issueStates,
   reopenState,
   text,
   updateIssue,
+  updateIssues,
+  type BatchIssueAction,
   type Issue,
   type IssueBook,
   type IssueChange,
@@ -36,23 +39,35 @@ const p = defineProps<{
 const emit = defineEmits<{ retest: [issue: Issue]; updated: []; repositorySaved: [update: RepositoryUpdate] }>();
 const query = ref(""),
   filter = ref(""),
+  severityOrder = ref(""),
   page = ref(1);
-const filtered = computed(() =>
-  p.book.issues.filter(
+const severity = (i: Issue) => text(i.record.severity) || "一般";
+function severityRank(i: Issue) {
+  const label = severity(i).trim().toLowerCase();
+  if (/致命|紧急|阻断|\bs1\b|\bp0\b|critical|blocker/.test(label)) return 1;
+  if (/严重|高|\bs2\b|\bp1\b|major|high/.test(label)) return 2;
+  if (/轻微|建议|低|\bs4\b|\bp3\b|minor|low|trivial/.test(label)) return 4;
+  return 3;
+}
+const filtered = computed(() => {
+  const rows = p.book.issues.filter(
     (i) =>
       (!filter.value || i.state === filter.value) &&
       (i.number + " " + text(i.record.title))
         .toLowerCase()
         .includes(query.value.trim().toLowerCase()),
-  ),
-);
+  );
+  if (severityOrder.value)
+    rows.sort((a, b) => (severityRank(a) - severityRank(b)) * (severityOrder.value === "high" ? 1 : -1));
+  return rows;
+});
 const pages = computed(() =>
   Math.max(1, Math.ceil(filtered.value.length / 15)),
 );
 const visible = computed(() =>
   filtered.value.slice((page.value - 1) * 15, page.value * 15),
 );
-watch([query, filter], () => (page.value = 1));
+watch([query, filter, severityOrder], () => (page.value = 1));
 watch(pages, (n) => (page.value = Math.min(n, page.value)));
 const base = computed(() => "/api/tickets/" + p.ticket.id + "/casework/");
 const selected = ref<Issue>(),
@@ -62,6 +77,63 @@ const selected = ref<Issue>(),
 const busy = ref(false),
   error = ref(""),
   notice = ref("");
+const picked = ref(new Map<number, Issue>());
+const batchRows = ref<Issue[]>([]);
+const batchMode = ref<BatchIssueAction>();
+const batchForm = ref<IssueChange>({ action: "" });
+const bulkOptions = batchIssueActions.map(action => ({
+  action, label: `批量${actionNames[action]}`,
+}));
+const bulkSubmitLabels: Record<BatchIssueAction, string> = {
+  confirm: "确认缺陷", assign: "确认分配", handle: "提交处理结果", dismiss: "确认直接关闭",
+};
+const bulkNotices: Record<BatchIssueAction, string> = {
+  confirm: "已确认", assign: "已分配", handle: "已登记修复", dismiss: "已按非缺陷关闭",
+};
+const availableActions = computed(() => batchIssueActions.filter(action =>
+  picked.value.size && [...picked.value.values()].every(i => issueActions[i.state]?.includes(action)),
+));
+const canSelect = (i: Issue) => batchIssueActions.some(action => issueActions[i.state]?.includes(action));
+const selectablePage = computed(() => visible.value.filter(canSelect));
+const pageSelected = computed(() => selectablePage.value.filter(i => picked.value.has(i.id)).length);
+watch([query, filter, () => p.ticket.id, () => p.space], () => picked.value.clear());
+
+function toggleIssues(rows: Issue[], checked: boolean) {
+  for (const row of rows) {
+    if (checked) picked.value.set(row.id, row);
+    else picked.value.delete(row.id);
+  }
+}
+
+function openBatch(action: BatchIssueAction) {
+  if (p.readOnly || !availableActions.value.includes(action)) return;
+  batchRows.value = [...picked.value.values()];
+  batchMode.value = action;
+  batchForm.value = { action };
+  notice.value = error.value = "";
+}
+
+function closeBatch() {
+  if (!busy.value) batchMode.value = undefined;
+}
+
+async function saveBatch() {
+  const action = batchMode.value;
+  if (!action || p.readOnly || busy.value) return;
+  busy.value = true;
+  error.value = "";
+  try {
+    await updateIssues(p.space, p.ticket, batchRows.value, { ...batchForm.value, action });
+    notice.value = `${bulkNotices[action]} ${batchRows.value.length} 条缺陷`;
+    picked.value.clear();
+    batchMode.value = undefined;
+    emit("updated");
+  } catch (e) {
+    error.value = (e as Error).message;
+  } finally {
+    busy.value = false;
+  }
+}
 const issue = computed(
   () =>
     p.book.issues.find((i) => i.id === selected.value?.id) || selected.value,
@@ -98,7 +170,6 @@ const env = (i: Issue) =>
   i.record.environment ||
   p.ticket.target ||
   "—";
-const severity = (i: Issue) => text(i.record.severity) || "一般";
 const link = (s: string) => /^https?:\/\//i.test(s);
 function open(i: Issue, action: string) {
   notice.value = error.value = "";
@@ -257,31 +328,60 @@ async function download(xlsx: boolean) {
           </option>
         </select>
       </label>
+      <label class="case-select">
+        <select v-model="severityOrder" aria-label="按严重程度排序">
+          <option value="">默认排序</option>
+          <option value="high">严重程度从高到低</option>
+          <option value="low">严重程度从低到高</option>
+        </select>
+      </label>
       <span class="case-main-action muted">{{ filtered.length }} 条记录</span>
+    </div>
+    <div v-if="!readOnly && picked.size" class="case-list-tools defect-bulk-tools">
+      <span role="status">已选 {{ picked.size }} 条</span>
+      <button v-for="option in bulkOptions" :key="option.action" type="button"
+        class="btn small" :class="{ danger: option.action === 'dismiss' }"
+        :disabled="p.busy || busy || !availableActions.includes(option.action)" @click="openBatch(option.action)">
+        {{ option.label }}
+      </button>
+      <button type="button" class="text-btn" @click="picked.clear()">取消选择</button>
+      <small v-if="!availableActions.length" class="muted">所选缺陷没有可共同执行的操作，请按状态筛选。</small>
     </div>
     <div v-if="notice" class="defect-notice" role="status">{{ notice }}</div>
     <table v-if="visible.length" class="defect-table" aria-label="缺陷列表">
       <thead>
         <tr>
-          <th>缺陷编号</th>
-          <th>缺陷标题</th>
-          <th>严重程度</th>
-          <th>状态</th>
-          <th>处理人</th>
+          <th v-if="!readOnly" class="defect-check">
+            <input type="checkbox" aria-label="选择本页可操作缺陷"
+              :checked="selectablePage.length > 0 && pageSelected === selectablePage.length"
+              :indeterminate="pageSelected > 0 && pageSelected !== selectablePage.length"
+              :disabled="!selectablePage.length || busy || p.busy"
+              @change="toggleIssues(selectablePage, ($event.target as HTMLInputElement).checked)" />
+          </th>
+          <th class="defect-number">缺陷编号</th>
+          <th class="defect-name">缺陷标题</th>
+          <th class="defect-severity" :aria-sort="severityOrder ? severityOrder === 'high' ? 'descending' : 'ascending' : 'none'">严重程度</th>
+          <th class="defect-state">状态</th>
+          <th class="defect-handler">处理人</th>
           <th v-if="!readOnly">操作</th>
         </tr>
       </thead>
       <tbody>
         <tr v-for="i in visible" :key="i.id">
-          <td>
+          <td v-if="!readOnly" class="defect-check">
+            <input type="checkbox" :aria-label="'选择缺陷 ' + i.number"
+              :checked="picked.has(i.id)" :disabled="busy || p.busy || (!canSelect(i) && !picked.has(i.id))"
+              @change="toggleIssues([i], ($event.target as HTMLInputElement).checked)" />
+          </td>
+          <td class="defect-number">
             <code>{{ i.number }}</code>
           </td>
-          <td>
+          <td class="defect-name">
             <button class="defect-title" @click="open(i, 'detail')">
               {{ i.record.title || "未填写标题" }}
             </button>
           </td>
-          <td>
+          <td class="defect-severity">
             <span
               class="severity"
               :class="{
@@ -291,7 +391,7 @@ async function download(xlsx: boolean) {
               >{{ severity(i) }}</span
             >
           </td>
-          <td>
+          <td class="defect-state">
             <span :class="['defect-status', i.state]">{{
               issueStates[i.state]
             }}</span>
@@ -299,7 +399,7 @@ async function download(xlsx: boolean) {
               >非缺陷</small
             >
           </td>
-          <td>
+          <td class="defect-handler">
             <span class="handler" :title="i.handler">{{
               i.handler || "—"
             }}</span>
@@ -370,6 +470,37 @@ async function download(xlsx: boolean) {
       </div>
     </footer>
   </section>
+
+  <Modal v-if="batchMode" :title="batchMode === 'dismiss' ? '确认批量直接关闭' : '批量' + actionNames[batchMode]"
+    :subtitle="`共 ${batchRows.length} 条缺陷`" @close="closeBatch">
+    <form @submit.prevent="saveBatch">
+      <div class="modal-body form-body">
+        <p v-if="batchMode === 'dismiss'">所选缺陷将按「非缺陷」关闭，原测试结果及操作历史会保留。</p>
+        <p v-else-if="batchMode === 'confirm'">请核对所选缺陷。确认后统一进入待分配。</p>
+        <ul class="bulk-defect-list">
+          <li v-for="row in batchRows" :key="row.id"><code>{{ row.number }}</code> {{ row.record.title }}</li>
+        </ul>
+        <label v-if="batchMode === 'assign'" class="field">处理人
+          <input v-model.trim="batchForm.handler" maxlength="80" required />
+        </label>
+        <template v-if="batchMode === 'handle'">
+          <label class="field">共同修复说明<textarea v-model.trim="batchForm.resolution" maxlength="6000" required /></label>
+          <label class="field">修复版本<input v-model.trim="batchForm.fixVersion" maxlength="80" /></label>
+          <p class="muted">登记后统一进入待复测。</p>
+        </template>
+        <label class="field">{{ batchMode === 'dismiss' ? '关闭理由（选填）' : '备注（选填）' }}
+          <textarea v-model.trim="batchForm.remark" maxlength="2000" />
+        </label>
+        <p v-if="error" class="error" role="alert">{{ error }}</p>
+      </div>
+      <footer class="modal-foot">
+        <button type="button" class="btn" :disabled="busy" @click="closeBatch">取消</button>
+        <button type="submit" class="btn" :class="batchMode === 'dismiss' ? 'danger' : 'primary'" :disabled="busy">
+          {{ busy ? '提交中…' : bulkSubmitLabels[batchMode] }}
+        </button>
+      </footer>
+    </form>
+  </Modal>
 
   <Modal
     v-if="issue"
@@ -687,17 +818,21 @@ async function download(xlsx: boolean) {
   background: #f6f8fb;
   padding-block: 10px;
 }
-.defect-table :is(th, td):first-child {
+.defect-table .defect-check {
+  width: 40px;
+  text-align: center;
+}
+.defect-table .defect-number {
   padding-left: var(--case-gutter);
   width: 20%;
 }
-.defect-table :is(th, td):nth-child(3) {
+.defect-table .defect-severity {
   width: 90px;
 }
-.defect-table :is(th, td):nth-child(4) {
+.defect-table .defect-state {
   width: 100px;
 }
-.defect-table :is(th, td):nth-child(5) {
+.defect-table .defect-handler {
   width: 10%;
 }
 .defect-panel:not(.defect-readonly) .defect-table :is(th, td):last-child {
@@ -734,6 +869,8 @@ async function download(xlsx: boolean) {
   padding-inline: 2px;
   min-height: 28px;
 }
+.defect-bulk-tools { flex-wrap: wrap; }
+.bulk-defect-list { max-height: 180px; overflow: auto; margin: 0; padding-left: 22px; }
 .dismissed-label {
   display: block;
   color: var(--secondary);
@@ -893,21 +1030,21 @@ summary {
     width: auto;
     max-width: 100%;
   }
-  .defect-table tr td:nth-child(1) {
+  .defect-table tr .defect-number {
     flex: 1 1 auto;
   }
-  .defect-table tr td:nth-child(4) {
+  .defect-table tr .defect-state {
     order: 1;
   }
-  .defect-table tr td:nth-child(2) {
+  .defect-table tr .defect-name {
     order: 2;
     flex: 1 1 100%;
   }
-  .defect-table tr td:nth-child(3),
-  .defect-table tr td:nth-child(5) {
+  .defect-table tr .defect-severity,
+  .defect-table tr .defect-handler {
     order: 3;
   }
-  .defect-table tr td:nth-child(5)::before {
+  .defect-table tr .defect-handler::before {
     content: "处理人 ";
     font-size: 12px;
     color: var(--secondary);

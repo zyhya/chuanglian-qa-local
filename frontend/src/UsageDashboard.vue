@@ -39,6 +39,9 @@ type Attempt = TokenValues & {
   usageStatus: string;
   tokenBudget: number;
   budgetExceeded: boolean | null;
+  budgetUsed: number | null;
+  budgetCachePercent: number | null;
+  budgetForecast: number | null;
 };
 type Summary = {
   days: number;
@@ -47,6 +50,7 @@ type Summary = {
   results: Record<string, number>;
   reported: number;
   unknown: number;
+  forecastBlocked: number;
   tokens: TokenValues;
   budgetExceeded: number;
   averageWallMs: number | null;
@@ -107,7 +111,7 @@ onMounted(() => { void load(); });
   <header class="usage-header">
     <div>
       <h2>Token 使用</h2>
-      <p>按提测单、执行阶段、模型与推理强度查看 Token、耗时和预算触限情况。缺失用量保持为“未知”，不会按 0 计入合计。</p>
+      <p>总 Token 使用模型原始上报值。执行预算按未缓存输入、输出和配置比例的缓存输入计算。缺失用量显示为未知。</p>
     </div>
     <div class="usage-actions">
       <button v-if="ticketId" type="button" class="btn" @click="ticketId = ''">提测单 #{{ ticketId }} · 返回全部</button>
@@ -131,7 +135,7 @@ onMounted(() => { void load(); });
   <p v-else-if="!data && loading" class="usage-empty" role="status">正在读取执行用量…</p>
   <template v-else-if="data">
     <div class="usage-kpis">
-      <article class="usage-kpi"><span>执行尝试</span><strong>{{ formatNumber(data.attempts) }}</strong><small>已上报 {{ data.reported }} · 未知 {{ data.unknown }}（{{ data.attempts ? (100 * data.unknown / data.attempts).toFixed(1) : 0 }}%）</small></article>
+      <article class="usage-kpi"><span>执行尝试</span><strong>{{ formatNumber(data.attempts) }}</strong><small>已上报 {{ data.reported }} · 未知 {{ data.unknown }} · 发起前拦截 {{ data.forecastBlocked }}</small></article>
       <article class="usage-kpi"><span>总 Token</span><strong>{{ formatNumber(totalTokens) }}</strong><small>仅汇总已上报用量</small></article>
       <article class="usage-kpi"><span>预算触限</span><strong :class="{ danger: data.budgetExceeded > 0 }">{{ formatNumber(data.budgetExceeded) }}</strong><small>工单、阶段或单次调用触限</small></article>
       <article class="usage-kpi"><span>平均耗时</span><strong>{{ formatDuration(data.averageWallMs) }}</strong><small>已完成尝试</small></article>
@@ -183,7 +187,7 @@ onMounted(() => { void load(); });
     <article class="usage-block recent-block">
       <h3>最近执行</h3>
       <div class="usage-table-wrap"><table class="usage-table"><thead><tr><th>时间</th><th>工单/阶段</th><th>模型</th><th>结果</th><th>耗时</th><th>Token</th><th>用量状态</th></tr></thead><tbody>
-        <tr v-for="row in data.recentAttempts" :key="row.id"><td class="nowrap">{{ formatTime(row.started) }}</td><td><strong>#{{ row.ticketId }}</strong><small>{{ row.stage }} · 第 {{ row.attempt }} 次</small></td><td>{{ row.provider || "未标注" }}<small>{{ row.model || "未标注" }} · {{ row.effort || "默认" }}</small></td><td><span class="usage-result" :class="row.result">{{ resultLabels[row.result] || row.result }}</span><small v-if="row.errorCode">{{ row.errorCode }}</small></td><td>{{ formatDuration(row.wallMs) }}</td><td>{{ formatNumber(row.total_tokens) }}</td><td><span class="usage-usage-status" :class="row.usageStatus">{{ row.usageStatus === "reported" ? "已上报" : "未知" }}</span></td></tr>
+        <tr v-for="row in data.recentAttempts" :key="row.id"><td class="nowrap">{{ formatTime(row.started) }}</td><td><strong>#{{ row.ticketId }}</strong><small>{{ row.stage }} · 第 {{ row.attempt }} 次</small></td><td>{{ row.provider || "未标注" }}<small>{{ row.model || "未标注" }} · {{ row.effort || "默认" }}</small></td><td><span class="usage-result" :class="row.result">{{ row.errorCode === "TOKEN_FORECAST" ? "预算不足，未调用" : resultLabels[row.result] || row.result }}</span><small v-if="row.errorCode && row.errorCode !== 'TOKEN_FORECAST'">{{ row.errorCode }}</small></td><td>{{ formatDuration(row.wallMs) }}</td><td>{{ formatNumber(row.total_tokens) }}<small v-if="row.budgetUsed != null">计入预算 {{ formatNumber(row.budgetUsed) }}</small><small v-else-if="row.budgetForecast != null">预计 {{ formatNumber(row.budgetForecast) }}</small></td><td><span class="usage-usage-status" :class="row.usageStatus">{{ row.errorCode === "TOKEN_FORECAST" ? "未调用" : row.usageStatus === "reported" ? "已上报" : "未知" }}</span></td></tr>
         <tr v-if="!data.recentAttempts.length"><td colspan="7" class="usage-empty-cell">暂无执行记录</td></tr>
       </tbody></table></div>
     </article>

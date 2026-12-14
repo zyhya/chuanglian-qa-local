@@ -178,6 +178,14 @@ Windows 上通过 npm 安装的 Codex 和 ZCode 命令会使用同目录的 Powe
 
 默认最多同时运行两个任务。启动后端前设置 `CHUANGLIAN_MAX_PARALLEL=1` 可切回串行，其他有效值为 2 至 32。需求与用例评审可以并行。同一产品的业务测试按具备执行条件的先后顺序排队。共享测试库或账号的不同产品可在「产品」编辑页填写相同的「共享执行组」。等待期间释放运行名额，轮到该单时接续已核对的评审和用例。
 
+### 执行预算
+
+「Token 使用」保留模型原始上报值。执行保护默认按未缓存输入和输出计算。设置 `CHUANGLIAN_CACHED_INPUT_BUDGET_PERCENT` 可将缓存输入的 0 至 100% 纳入预算。预算用于控制平台执行，实际套餐扣减由模型服务决定。
+
+默认工单预算为 50 万加每条用例 2.5 万。数据准备预算为 12 万加每条有数据方案的用例 1 万。冒烟和回归分别为 24 万和 36 万，加对应范围每条用例 1.5 万。评审、修复和单次调用使用固定预算。显式设置 `CHUANGLIAN_TICKET_TOKEN_BUDGET`、`CHUANGLIAN_STAGE_<阶段>_TOKEN_BUDGET` 或 `CHUANGLIAN_CALL_TOKEN_BUDGET` 可使用固定值，填 0 关闭对应限制。
+
+发起下一组前，平台用同批、同阶段、同模型和同组条数的历史成功记录估算用量。仅在回合结束时收到的超限用量计入预算，已完成的结果仍进入证据校验。
+
 提测时选择执行器，其绑定的工作流 Skill 决定页面工具。平台识别现有两个包中的 `references/computer-use-execution.md` 和 `references/playwright-execution.md`。其他工作流可以在 SKILL.md 的 YAML 中声明 `metadata.page_driver` 为 `computer-use` 或 `playwright`。使用 Computer Use 的页面测试及交互原型评审共用一个桌面名额。Playwright 工作流使用本次运行独立的无头 Chromium、临时目录和结果目录。部署使用该 Skill 的机器需安装平台 Python 依赖并运行 `.venv/bin/python -m playwright install --no-shell chromium`。
 - 本机平台默认监听回环地址。在线私有静态预览沿用 Sites 访问权限，提供浏览器内的示例项目、配置与模拟提测。团队平台的 admin 登录、数据和测试执行由本机 Python 服务提供。
 - 可通过 `CHUANGLIAN_DATA_DIR` 指定数据库和运行目录，通过 `CHUANGLIAN_CODEX_BIN` 指定 CLI。中断的在途任务标为阻塞，避免重复执行业务写入。

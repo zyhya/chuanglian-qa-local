@@ -25,13 +25,54 @@ def test_ticket_and_stage_limits_survive_resume(tmp_path, monkeypatch):
 
 @pytest.mark.anyio
 async def test_stream_stops_at_call_limit(tmp_path, monkeypatch):
-    monkeypatch.setenv('CHUANGLIAN_CALL_TOKEN_BUDGET', '12')
+    monkeypatch.setenv('CHUANGLIAN_CALL_TOKEN_BUDGET', '8')
     guard = execution_guard.Guard(Store(tmp_path), 1, 0, stage_config.get('smoke'), tmp_path)
     reader = asyncio.StreamReader()
     reader.feed_data(b'bad json\n{"usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":2}}\n')
     with pytest.raises(execution_guard.Paused, match='单次调用'):
         await guard.stream(type('Process', (), {'stdout': reader}), None, io.BytesIO())
     assert guard.current['total_tokens'] == 12
+    assert guard.budget_used == 8
+
+
+@pytest.mark.anyio
+async def test_cli_final_usage_preserves_completed_turn(tmp_path, monkeypatch):
+    monkeypatch.setenv('CHUANGLIAN_CALL_TOKEN_BUDGET', '10')
+    guard = execution_guard.Guard(Store(tmp_path), 1, 0, stage_config.get('smoke'), tmp_path)
+    reader = asyncio.StreamReader()
+    reader.feed_data(b'{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":2}}\n')
+    reader.feed_eof()
+
+    async def wait():
+        return 0
+
+    from types import SimpleNamespace
+    await guard.watch(lambda: guard.stream(SimpleNamespace(stdout=reader, wait=wait), None, io.BytesIO()), 1)
+    assert guard.budget_exceeded is True
+    assert guard.budget_used == 12
+
+
+def test_budget_scales_to_scope_and_checks_similar_group_before_calling(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    policy = stage_config.get('regression')
+    history = stage_audit.begin(store, ticket_id=5, batch_id=1, lease='a', stage='regression',
+                                provider='codex', model='sample', metadata={'caseCount': 10})
+    stage_audit.finish(store, history, result='passed', usage={
+        'input_tokens': 4030000, 'cached_input_tokens': 4000000, 'output_tokens': 10000,
+    })
+    guard = execution_guard.Guard(store, 5, 1, policy, tmp_path,
+                                  stage_cases=450, ticket_cases=600, call_cases=10, provider='codex', model='sample')
+    assert guard.limits[0][2] == 15500000
+    assert guard.stage_limit == 7110000
+    assert guard.forecast == 40000
+    guard.check_start()
+    monkeypatch.setenv('CHUANGLIAN_STAGE_REGRESSION_TOKEN_BUDGET', '75000')
+    guard = execution_guard.Guard(store, 5, 1, stage_config.get('regression'), tmp_path,
+                                  stage_cases=450, call_cases=10, provider='codex', model='sample')
+    with pytest.raises(execution_guard.Paused, match='剩余预算 35000') as exc:
+        guard.check_start()
+    assert exc.value.code == 'TOKEN_FORECAST'
+    execution_guard.Guard(store, 5, 1, policy, tmp_path, call_cases=5, provider='codex', model='sample').check_start()
 
 
 def test_repeat_and_idle(tmp_path):

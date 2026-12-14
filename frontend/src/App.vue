@@ -44,6 +44,7 @@ import CatalogPage from "./CatalogPage.vue";
 import ExecutorStatusPanel from "./ExecutorStatus.vue";
 import UsageDashboard from "./UsageDashboard.vue";
 import ProductLibrary from "./ProductLibrary.vue";
+import ProductDatasets from "./ProductDatasets.vue";
 import {renameRelease} from "./productCases";
 import { archiveDemo, changed, checkDemoCaseTypes, choices, demoAcceptance, primaryRef, seedLibrary } from "./quality";
 import ProductVersions from "./ProductVersions.vue";
@@ -139,7 +140,7 @@ const page = ref<Page>("home"),
 const reportRef = ref<string>();
 const projectId = ref<number>(),
   productId = ref<number>();
-const libraryPage = ref(false), versionsPage = ref(false),
+const libraryPage = ref(false), versionsPage = ref(false), datasetsPage = ref(false),
   selectedVersion = ref<string>();
 const mobile = ref(false),
   picker = ref(false),
@@ -301,6 +302,7 @@ const team = computed(() => isLocal && !demo.value && canOpen(page.value) && !pe
 const { ready, revisions, subscribedTicket } = useTeamChanges(team, selectedId);
 const title = computed(() => {
   if (libraryPage.value) return "用例库与回归套件";
+  if (datasetsPage.value) return "测试数据管理";
   if (versionsPage.value) return "版本管理";
   if (catalogKind.value === "products") return "产品管理";
   if (catalogKind.value === "environments") return "测试端环境";
@@ -420,7 +422,8 @@ function sync() {
   projectId.value = p === "projects" && section === "products" ? Number(id) : undefined;
   versionsPage.value = projectId.value !== undefined && childSection === "versions";
   libraryPage.value = projectId.value !== undefined && childSection === "library";
-  productId.value = projectId.value !== undefined && (libraryPage.value || versionsPage.value || childSection === "environments") ? Number(child) : undefined;
+  datasetsPage.value = projectId.value !== undefined && childSection === "datasets";
+  productId.value = projectId.value !== undefined && (libraryPage.value || versionsPage.value || datasetsPage.value || childSection === "environments") ? Number(child) : undefined;
   selectedVersion.value = undefined;
   if (versionsPage.value && version) {
     try {
@@ -1456,6 +1459,7 @@ async function logout() {
                     : catalogKind === "projects"
                         ? "点击项目进入产品管理。"
                         : libraryPage ? "维护所属产品的用例版本，为后续提测和缺陷复测选择回归范围。"
+                        : datasetsPage ? "登记可跨提测单使用的只读样本及其定位条件。"
                         : versionsPage ? "维护当前产品的版本，查看各版本关联的提测单。"
                         : catalogKind === "products" ? "维护当前项目的产品，配置测试端环境或查看版本。"
                         : catalogKind === "environments" ? "维护当前产品的终端入口、登录账号和设备条件。"
@@ -1506,6 +1510,11 @@ async function logout() {
         />
         <ProductLibrary v-if="libraryPage && currentProduct && (demo || catalogReady) && !teamUnavailable"
           :key="space+'-'+currentProduct.id" :space="space" :catalog="catalog" :product="currentProduct" :revision="revisions.library" />
+        <ProductDatasets
+          v-else-if="datasetsPage && currentProduct && (demo || catalogReady) && !teamUnavailable"
+          :key="space+'-'+currentProduct.id" :space="space" :product="currentProduct"
+          :environments="catalog.environments.filter(env => env.productId === currentProduct?.id)"
+        />
         <ProductVersions
           v-else-if="versionsPage && currentProduct && (demo || catalogReady) && !teamUnavailable"
           :key="JSON.stringify([space, currentProduct.id, selectedVersion])"
@@ -1521,7 +1530,7 @@ async function logout() {
           :revision="[revisions.list, revisions.versions].join('/')"
         />
         <CatalogPage
-          v-else-if="catalogKind && !libraryPage && !versionsPage && (demo || catalogReady) && !teamUnavailable && (!projectSection || catalogParent)"
+          v-else-if="catalogKind && !libraryPage && !versionsPage && !datasetsPage && (demo || catalogReady) && !teamUnavailable && (!projectSection || catalogParent)"
           :key="`${space}-${catalogKind}-${projectId}-${productId}`"
           :kind="catalogKind"
           :parent="catalogParent"

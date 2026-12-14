@@ -26,6 +26,19 @@ def test_empty_usage_keeps_tokens_unknown(tmp_path):
     assert result["tokens"] == {field: None for field in stage_usage.TOKEN_FIELDS}
 
 
+def test_forecast_pause_is_not_reported_as_an_unknown_model_call(tmp_path):
+    store = Store(tmp_path)
+    attempt = stage_audit.begin(store, ticket_id=1, batch_id=2, lease="lease", stage="smoke",
+                                metadata={"groupSize": 10, "caseCount": 10})
+    stage_audit.finish(store, attempt, result="blocked", error_code="TOKEN_FORECAST",
+                       metadata={"budgetForecast": 40000})
+    data = stage_usage.summary(store)
+    assert data["forecastBlocked"] == 1
+    assert data["unknown"] == data["byStage"][0]["unknown"] == 0
+    assert data["recentAttempts"][0]["budgetForecast"] == 40000
+    assert data["byGroupSize"] == []
+
+
 def test_mixed_usage_sums_only_reported_attempts(tmp_path):
     store = Store(tmp_path)
     add_attempt(store, usage={

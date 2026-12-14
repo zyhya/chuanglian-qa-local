@@ -21,7 +21,7 @@ def summary(store, *, days: int = 30, ticket_id: int | None = None) -> dict:
     for row in attempts:
         row["budgetExceeded"] = _budget_exceeded(row)
     reported = [row for row in attempts if row["usage_status"] == "reported"]
-    unknown = [row for row in attempts if row["usage_status"] != "reported"]
+    forecast_blocked = sum(row["error_code"] == "TOKEN_FORECAST" for row in attempts)
     counts = {key: 0 for key in RESULT_FIELDS}
     for row in attempts:
         result = str(row.get("result") or "running")
@@ -32,7 +32,8 @@ def summary(store, *, days: int = 30, ticket_id: int | None = None) -> dict:
         "attempts": len(attempts),
         "results": counts,
         "reported": len(reported),
-        "unknown": len(unknown),
+        "unknown": len(attempts) - len(reported) - forecast_blocked,
+        "forecastBlocked": forecast_blocked,
         "tokens": _tokens(attempts, reported),
         "budgetExceeded": sum(1 for row in attempts if row["budgetExceeded"] is True),
         "averageWallMs": _average([row.get("wall_ms") for row in attempts]),
@@ -55,15 +56,17 @@ def export_csv(store, *, days: int = 30, ticket_id: int | None = None) -> str:
         "工单ID", "批次ID", "租约", "阶段", "尝试", "提供方", "模型", "推理强度",
         "开始时间", "结束时间", "耗时毫秒", "结果", "错误码",
         "输入Token", "缓存输入Token", "输出Token", "推理Token", "总Token",
-        "用量状态", "Token预算", "预算超限",
+        "用量状态", "阶段Token预算", "预算计入Token", "缓存输入计入百分比", "调用前预计Token", "预算超限",
     ])
     for row in rows:
+        meta = _metadata(row)
         writer.writerow([
             row["ticket_id"], row["batch_id"], row["lease"], row["stage"],
             row["attempt"], row["provider"], row["model"], row["effort"],
             row["started"], row["finished"] or "", row["wall_ms"] or "", row["result"],
             row["error_code"], *[row[field] if row[field] is not None else "" for field in TOKEN_FIELDS],
             row["usage_status"], row["token_budget"] or "",
+            meta.get("budgetUsed"), meta.get("budgetCachePercent"), meta.get("budgetForecast"),
             _budget_text(_budget_exceeded(row)),
         ])
     return "\ufeff" + output.getvalue()
@@ -114,7 +117,7 @@ def _groups(attempts: list[dict], fields: tuple[str, ...]) -> list[dict]:
             "attempts": len(rows),
             "wallMs": _sum(row.get("wall_ms") for row in rows),
             "reported": len(reported),
-            "unknown": len(rows) - len(reported),
+            "unknown": len(rows) - len(reported) - sum(row["error_code"] == "TOKEN_FORECAST" for row in rows),
             "tokens": _tokens(rows, reported),
             "budgetExceeded": sum(1 for row in rows if row["budgetExceeded"] is True),
             "averageWallMs": _average([row.get("wall_ms") for row in rows]),
@@ -123,6 +126,7 @@ def _groups(attempts: list[dict], fields: tuple[str, ...]) -> list[dict]:
 
 
 def _public(row: dict) -> dict:
+    meta = _metadata(row)
     return {
         "id": row["id"],
         "ticketId": row["ticket_id"],
@@ -142,17 +146,24 @@ def _public(row: dict) -> dict:
         "usageStatus": row["usage_status"],
         "tokenBudget": row["token_budget"],
         "budgetExceeded": row["budgetExceeded"],
+        "budgetUsed": meta.get("budgetUsed"),
+        "budgetCachePercent": meta.get("budgetCachePercent"),
+        "budgetForecast": meta.get("budgetForecast"),
     }
 
 
-def _budget_exceeded(row: dict) -> bool | None:
-    value = None
+def _metadata(row: dict) -> dict:
     try:
         metadata = json.loads(row.get("metadata") or "{}")
         if isinstance(metadata, dict):
-            value = metadata.get("budgetExceeded")
+            return metadata
     except (json.JSONDecodeError, TypeError):
         pass
+    return {}
+
+
+def _budget_exceeded(row: dict) -> bool | None:
+    value = _metadata(row).get("budgetExceeded")
     return value if isinstance(value, bool) else None
 
 
@@ -177,7 +188,7 @@ def _average(values) -> int | None:
 def _group_sizes(attempts):
     buckets = {}
     for row in attempts:
-        if row["stage"] not in ("smoke", "regression") or row["finished"] is None:
+        if row["stage"] not in ("smoke", "regression") or row["finished"] is None or row["error_code"] == "TOKEN_FORECAST":
             continue
         try:
             meta = json.loads(row["metadata"])

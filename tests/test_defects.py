@@ -14,6 +14,7 @@ from test_roles import account, role
 
 from backend import casework, defect_analysis, defects, quality, retests
 from backend.materials import git_reference
+from backend import product_datasets
 
 
 def setup_ticket(store):
@@ -47,6 +48,76 @@ def automatic(store, tid):
     with quality.transaction(store, True) as db:
         casework.persist(db, tid, 0, {"defects": [raw]})
     return raw
+
+
+@pytest.mark.anyio
+async def test_batch_defects_is_atomic_and_available_to_ticket_owner(platform):
+    client, store = platform
+    await authenticated(client)
+    tid, pid, _ = setup_ticket(store)
+    root = f"/api/tickets/{tid}"
+    uid, personal = await account(client, "batch-owner", await role(client, "批量缺陷本人", ["my-tickets"]))
+    (await client.put(root + "/submitter", headers=HEADERS, json={"accountId": uid})).raise_for_status()
+    record = {"title": "库存异常", "steps": ["查库存"], "expected": "10", "actual": "9"}
+    with quality.transaction(store, True) as db:
+        ids = [defects.insert(db, tid, "t1", pid, record, f"BUG-BATCH-{i}") for i in (1, 2)]
+    (await client.post("/api/auth/login", headers=HEADERS, json=personal)).raise_for_status()
+
+    async def issues():
+        result = await client.get(root + "/quality")
+        result.raise_for_status()
+        return {i["id"]: i for i in result.json()["issues"]}
+
+    async def batch(action, **fields):
+        rows = await issues()
+        targets = [{"id": iid, "revision": rows[iid]["revision"]} for iid in ids]
+        if fields.pop("stale", False):
+            targets[1]["revision"] += 1
+        return await client.post(root + "/issues/batch", headers=HEADERS, json={
+            "action": action, "issues": targets, **fields,
+        })
+
+    assert (await batch("confirm", stale=True)).status_code == 409
+    assert {i["state"] for i in (await issues()).values()} == {"draft"}
+    for action, state, fields in [
+        ("confirm", "open", {}),
+        ("assign", "assigned", {"handler": "开发"}),
+        ("handle", "ready", {"resolution": "库存已修复", "fixVersion": "v2"}),
+        ("dismiss", "closed", {"remark": "重复记录"}),
+    ]:
+        (await batch(action, **fields)).raise_for_status()
+        assert {i["state"] for i in (await issues()).values()} == {state}
+    assert all(i["events"][0]["actor"] == "batch-owner" for i in (await issues()).values())
+
+
+@pytest.mark.anyio
+async def test_dataset_references_follow_product_environment_and_current_entry(platform):
+    client, store = platform
+    await authenticated(client)
+    _, pid, eid = setup_ticket(store)
+    path = f"/api/products/{pid}/datasets"
+    data = {"name": "导出边界线索", "key": "crm-export-boundary", "environmentId": eid,
+            "referenceCount": 10001, "locator": "隔离组织，批次标签为自动化测试"}
+    created = await client.post(path, headers=HEADERS, json=data)
+    assert created.status_code == 201, created.text
+    row = created.json()
+    assert (await client.post(path, headers=HEADERS, json=data)).status_code == 409
+    assert (await client.put(path + f"/{row['id']}", headers=HEADERS, json=data | {"revision": 1})).status_code == 409
+
+    with quality.transaction(store, True) as db:
+        env = dict(db.execute("SELECT * FROM environments WHERE id=?", (eid,)).fetchone())
+        product_id, project_id = db.execute("SELECT id,projectId FROM products WHERE id=?", (pid,)).fetchone()
+        job = {"productId": product_id, "projectId": project_id, "testEnvironments": [env], "version": "2.0"}
+        candidate = {data["key"]: {eid}}
+        assert product_datasets.candidates(db, job, candidate)[data["key"]][0]["referenceCount"] == 10001
+        assert not product_datasets.candidates(db, job | {"projectId": project_id + 1}, candidate)
+        assert not product_datasets.candidates(db, job, {data["key"]: {eid + 1}})
+        db.execute("UPDATE environments SET entry='https://moved.example.test' WHERE id=?", (eid,))
+        assert not product_datasets.candidates(db, job, candidate)
+        assert product_datasets.list_datasets(db, pid)[0]["currentEnvironment"] is False
+    updated = await client.put(path + f"/{row['id']}", headers=HEADERS, json=data | {"revision": 0, "enabled": False})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["enabled"] is False
 
 
 @pytest.mark.anyio

@@ -36,6 +36,7 @@ PERSONAL_TICKET_READS = {
 }
 PERSONAL_DEFECT_POSTS = {
     "/api/tickets/{tid}/issues/{iid}",
+    "/api/tickets/{tid}/issues/batch",
     "/api/tickets/{tid}/issues/{iid}/analyses",
     "/api/tickets/{tid}/issues/{iid}/retests",
     "/api/tickets/{tid}/regression-suggestions",

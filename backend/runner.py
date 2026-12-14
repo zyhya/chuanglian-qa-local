@@ -12,7 +12,7 @@ import tempfile
 from contextlib import ExitStack, closing, suppress
 from pathlib import Path
 
-from . import execution_guard, app_server, cli_process, data_preparation, feishu_prototype, preparation_browser, runner_session, smoke_design, stage_audit, stage_config, test_data, usage
+from . import execution_guard, app_server, cli_process, data_preparation, feishu_prototype, preparation_browser, runner_session, smoke_design, stage_audit, stage_config, test_data
 from uuid import uuid4
 
 from .store import Store, now
@@ -925,13 +925,28 @@ class Runner:
             audit_error = ""
             exit_code = None
             outcome = None
-            guard = execution_guard.Guard(self.store, job["id"], batch_id, policy, root, usage_ledger)
             group_info = {}
             if stage in ("smoke", "regression") and formal_slot.get("stage") == stage:
                 selected = casefiles.read_doc(root, root / "selected-cases.json")
                 if isinstance(selected, list):
                     group_info = dict(groupSize=stage_config._integer("CHUANGLIAN_GROUP_SIZE", 10) if reuse_enabled else 0,
                                       caseCount=len(selected), reused=bool(formal_slot.get("session")))
+            if stage == "data_prepare":
+                request = test_data.read_json(root, "qa-data-preparation.json") or {}
+                group_info["caseCount"] = len(request.get("cases", {}))
+            planned_cases = task["cases"] if task and task["mode"] == "execute" else (approved_design or [])
+            stage_cases = len(planned_cases)
+            if stage == "smoke" and not task:
+                candidates = regression.split(planned_cases)[1]
+                stage_cases = len({r["用例编号"] for r in candidates}
+                                  | {r["definition"]["用例编号"] for r in job.get("suiteInputs", [])})
+            if stage == "data_prepare":
+                stage_cases = len(data_scope["plans"])
+            guard = execution_guard.Guard(
+                self.store, job["id"], batch_id, policy, root, usage_ledger,
+                ticket_cases=len(planned_cases), stage_cases=stage_cases,
+                call_cases=group_info.get("caseCount", 0), provider=engine, model=selected_model, effort=selected_effort,
+            )
             audit_id = stage_audit.try_begin(
                 self.store,
                 ticket_id=job["id"],
@@ -941,7 +956,7 @@ class Runner:
                 provider=engine,
                 model=selected_model,
                 effort=selected_effort,
-                token_budget=policy.token_budget,
+                token_budget=guard.stage_limit,
                 metadata={
                     **group_info,
                     "skillMode": workflow["mode"],
@@ -959,7 +974,7 @@ class Runner:
                 },
             )
             try:
-                guard.check()
+                guard.check_start()
                 permission_args = ["-s", "workspace-write"] if review_only else execution_permissions
                 shell_settings = []
                 if runtime == "codex" and not review_only and preparing_data and sys.platform == "darwin":
@@ -1142,7 +1157,10 @@ class Runner:
                     "fallbackReason": fallback_reason,
                     "exitCode": exit_code if exit_code is not None else getattr(process, "returncode", None),
                     "usageStatus": audit_usage.get("status", "unknown"),
-                    "budgetExceeded": True if audit_error == "TOKEN_LIMIT" else usage.budget_exceeded(audit_usage, policy.token_budget),
+                    "budgetExceeded": True if audit_error == "TOKEN_LIMIT" else guard.budget_exceeded,
+                    "budgetUsed": guard.budget_used,
+                    "budgetCachePercent": guard.cache_percent,
+                    "budgetForecast": guard.forecast,
                     "toolCalls": guard.tools,
                 }
                 if outcome is not None:
@@ -2013,6 +2031,7 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
             sync_progress()
             sync_design()
             note = (
+                "执行已暂停，" + str(e) if isinstance(e, execution_guard.Paused) else
                 "业务测试已阻塞：" + str(e) if isinstance(e, requirement_qa.ExecutionBlocked) else
                 "执行超过时限，已暂停。"
                 if isinstance(e, asyncio.TimeoutError)

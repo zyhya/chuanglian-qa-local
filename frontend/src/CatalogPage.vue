@@ -211,6 +211,7 @@ async function confirmDelete() {
               <button v-if="kind === 'models'" class="text-btn" :disabled="verifying.has(row.id)" :aria-label="'验证 ' + row.name"
                 @click.stop="verify(row.id)">{{ verifying.has(row.id) ? '验证中…' : '验证' }}</button>
               <a v-if="kind === 'products'" class="text-btn" :href="'#'+(demo?'demo':'team')+'/projects/'+row.projectId+'/products/'+row.id+'/library'" :aria-label="'用例库 ' + row.name" @click.stop>用例库</a>
+              <a v-if="kind === 'products'" class="text-btn" :href="'#'+(demo?'demo':'team')+'/projects/'+row.projectId+'/products/'+row.id+'/datasets'" @click.stop>测试数据</a>
               <a v-if="kind === 'products'" class="text-btn" :href="versionsHref(row)" :aria-label="'版本管理 ' + row.name" @click.stop>
                 版本管理
               </a>

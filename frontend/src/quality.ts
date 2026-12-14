@@ -791,6 +791,8 @@ export type IssueChange = {
   record?: Record<string, string>;
   external?: string;
 };
+export const batchIssueActions = ["confirm", "assign", "handle", "dismiss"] as const;
+export type BatchIssueAction = typeof batchIssueActions[number];
 function issueDefaults(t: Ticket, id: number) {
   return {
     number:
@@ -1029,8 +1031,35 @@ export async function updateIssue(
     changed.value++;
     return;
   }
-  const d = await syncDemoIssues(t),
-    r = d.issues.find((x) => x.id === i.id);
+  const d = await syncDemoIssues(t);
+  applyDemoIssue(d, i, body);
+  write(t.id, d);
+}
+
+export async function updateIssues(
+  space: Space, t: Ticket, issues: Issue[], body: IssueChange & { action: BatchIssueAction },
+) {
+  if (space === "team") {
+    await api("tickets/" + t.id + "/issues/batch", "POST", {
+      ...body,
+      issues: issues.map(({ id, revision }) => ({ id, revision })),
+    });
+    changed.value++;
+    return;
+  }
+  const d = await syncDemoIssues(t);
+  for (const i of issues) {
+    try {
+      applyDemoIssue(d, i, body);
+    } catch (e) {
+      throw Error(i.number + "：" + (e as Error).message + "。本批未提交任何修改。");
+    }
+  }
+  write(t.id, d);
+}
+
+function applyDemoIssue(d: DemoTicket, i: Issue, body: IssueChange) {
+  const r = d.issues.find((x) => x.id === i.id);
   const { action, record, external } = body;
   if (
     !r ||
@@ -1110,7 +1139,6 @@ export async function updateIssue(
     state,
     note + (body.remark?.trim() ? " · 备注 " + body.remark.trim() : ""),
   );
-  write(t.id, d);
 }
 export async function startRetest(
   space: Space,

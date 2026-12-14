@@ -41,7 +41,7 @@ from .runner import Runner, import_history, restore_review_confirmations
 from .store import Store, now, public
 from . import chat_execution, chat_executor, issue_evidence, overall_report, regression, ticket_chat
 from . import accounts, casework, casefiles, changes, data_preparation, defects, defect_analysis, environment_accounts, execution_reports, preflight, providers, quality, requirement_qa, review_preflight, roles, skill_library, skill_reports, submitters, workspace_read
-from . import ticket_drafts, stage_usage
+from . import product_datasets, ticket_drafts, stage_usage
 
 ROOT = Path(__file__).resolve().parents[1]
 Address = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
@@ -889,6 +889,29 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
             include_acceptance=include_acceptance,
             draft_principal=ticket_drafts.principal(user) if include_drafts and roles.allowed(user, "tickets") else None,
         )
+
+    @api.get("/products/{product_id}/datasets")
+    def list_product_datasets(product_id: int, request: Request):
+        with quality.transaction(request.app.state.store) as db:
+            try:
+                return product_datasets.list_datasets(db, product_id)
+            except KeyError:
+                raise HTTPException(404, "产品不存在") from None
+
+    def save_product_dataset(request, product_id, body, dataset_id=None):
+        with quality.transaction(request.app.state.store, True) as db:
+            try:
+                return product_datasets.save(db, product_id, body, dataset_id)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+
+    @api.post("/products/{product_id}/datasets", status_code=201, dependencies=[Depends(same_origin)])
+    def add_product_dataset(product_id: int, body: product_datasets.DatasetInput, request: Request):
+        return save_product_dataset(request, product_id, body)
+
+    @api.put("/products/{product_id}/datasets/{dataset_id}", dependencies=[Depends(same_origin)])
+    def edit_product_dataset(product_id: int, dataset_id: int, body: product_datasets.DatasetInput, request: Request):
+        return save_product_dataset(request, product_id, body, dataset_id)
 
     @api.get("/products/{product_id}/versions")
     def get_product_versions(

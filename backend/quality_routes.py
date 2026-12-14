@@ -22,6 +22,7 @@ from . import (
     case_imports,
     casefiles,
     defect_analysis,
+    defects,
     preflight,
     product_cases,
     retests,
@@ -77,6 +78,16 @@ class IssueUpdate(BaseModel):
     revision: int | None = Field(default=None, ge=0)
     external: str | None = Field(default=None, max_length=2000)
     record: dict[str, str] | None = None
+
+
+class IssueRevision(BaseModel):
+    id: int = Field(gt=0)
+    revision: int = Field(ge=0)
+
+
+class BatchIssueUpdate(IssueUpdate):
+    action: Literal["confirm", "assign", "handle", "dismiss"]
+    issues: list[IssueRevision] = Field(min_length=1, max_length=1000)
 
 
 class AnalysisRequest(BaseModel):
@@ -358,6 +369,24 @@ def routes(same_origin, require_user):
             return await request.app.state.defect_analysis.analyze(
                 request.app.state.store, tid, iid, user, body
             )
+
+    @api.post("/tickets/{tid}/issues/batch", dependencies=write)
+    def update_batch(tid: int, body: BatchIssueUpdate, request: Request, user: CurrentUser):
+        store = request.app.state.store
+        with errors(), q.transaction(store, True) as db:
+            retests.check_access(db, tid, user)
+            ids = [item.id for item in body.issues]
+            if len(ids) != len(set(ids)):
+                raise ValueError("请勿重复选择同一缺陷")
+            if body.record is not None or body.external is not None:
+                raise ValueError("缺陷详情及外部编号须逐条维护")
+            for item in body.issues:
+                issue = retests.issue_row(db, tid, item.id)
+                try:
+                    retests.change_issue(db, tid, item.id, body.model_copy(update={"revision": item.revision}), user["username"])
+                except ValueError as exc:
+                    raise ValueError(f"{defects.number(issue)}：{exc}。本批未提交任何修改。") from exc
+            return {"ids": ids}
 
     @api.post("/tickets/{tid}/issues/{iid}", dependencies=write)
     def update(

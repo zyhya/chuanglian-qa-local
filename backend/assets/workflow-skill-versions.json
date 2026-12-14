@@ -1,14 +1,14 @@
 [
   {
     "name": "a-e2e-test-workflow",
-    "version": "2.1.1-integrated.29",
-    "digest": "20c7a739032a35cd81b3a4d97d63edc779d00482ffc1a30b2cee94c920ad584a",
+    "version": "2.1.1-integrated.30",
+    "digest": "9111ff04b744e27c860f244b6f767e08c55b26ffd811111a5fd06e92be6fddf6",
     "pageDriver": "computer-use"
   },
   {
     "name": "a-e2e-test-workflow-playwright",
-    "version": "2.1.1-playwright.4",
-    "digest": "3cc7592554467ee1cffbeab77703ec1ad685a75b2a71566a727ea1badcb54d71",
+    "version": "2.1.1-playwright.5",
+    "digest": "ba9562c0f4ba1fc77239bd7fc7d91c0f571bd95a566ff65920092f9d4f3b0c86",
     "pageDriver": "playwright"
   }
 ]
