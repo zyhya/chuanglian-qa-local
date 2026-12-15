@@ -141,9 +141,6 @@ export function initialCatalog(): Catalog {
       { id: 1, name: "Codex 默认模型", enabled: true, code: "", effort: "" },
       { id: 2, name: "DeepSeek", engine: "deepseek", enabled: true, code: "deepseek-flash", effort: "" },
       { id: 3, name: "ZCode 默认模型", engine: "zcode", enabled: true, code: "", effort: "" },
-      { id: 4, name: "OpenCode 默认模型", engine: "opencode", enabled: true, code: "", effort: "" },
-      { id: 5, name: "Claude Code 默认模型", engine: "claude", enabled: true, code: "", effort: "" },
-      { id: 6, name: "Gemini CLI 默认模型", engine: "geminicli", enabled: true, code: "", effort: "" },
     ],
     agents: [
       {

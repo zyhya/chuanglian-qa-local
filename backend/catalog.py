@@ -203,11 +203,20 @@ def initialize(db):
             while db.execute("SELECT 1 FROM models WHERE name=?", (name,)).fetchone():
                 name += "（平台）"
             db.execute("INSERT INTO models(engine,name,code) VALUES(?,?,?)", (engine, name, code))
-    for engine, name in (("opencode", "OpenCode 默认模型"), ("claude", "Claude Code 默认模型"), ("geminicli", "Gemini CLI 默认模型")):
-        if not db.execute("SELECT 1 FROM models WHERE engine=?", (engine,)).fetchone():
-            while db.execute("SELECT 1 FROM models WHERE name=?", (name,)).fetchone():
-                name += "（平台）"
-            db.execute("INSERT INTO models(engine,name) VALUES(?,?)", (engine, name))
+    # The first Agent integration created empty local-model placeholders. Keep
+    # explicitly edited or referenced configurations and retire unused placeholders once.
+    db.execute("CREATE TABLE IF NOT EXISTS catalog_migrations (name TEXT PRIMARY KEY)")
+    if not db.execute("SELECT 1 FROM catalog_migrations WHERE name='retire-local-agent-placeholders'").fetchone():
+        for engine, name in (("opencode", "OpenCode 默认模型"), ("claude", "Claude Code 默认模型"), ("geminicli", "Gemini CLI 默认模型")):
+            rows = db.execute("""SELECT id FROM models WHERE engine=? AND name=? AND code=''
+                AND configRevision=0 AND deleted=0""", (engine, name)).fetchall()
+            for row in rows:
+                mid = row["id"]
+                if db.execute("""SELECT 1 FROM agents WHERE modelId=? OR EXISTS
+                    (SELECT 1 FROM json_each(agents.stageModels) WHERE value=?)""", (mid, mid)).fetchone():
+                    continue
+                db.execute("UPDATE models SET deleted=1,enabled=0,name=id||char(0) WHERE id=?", (mid,))
+        db.execute("INSERT INTO catalog_migrations VALUES('retire-local-agent-placeholders')")
     ensure_default(db)
     if migrate_stage_models:
         # Preserve the previous local review override for the default Codex executor.
