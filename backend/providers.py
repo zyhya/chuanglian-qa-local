@@ -6,6 +6,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import HTTPException
+from .local_agents import NAMES as LOCAL_AGENTS
 
 
 SERVICES = json.loads((Path(__file__).parent / "assets/model-providers.json").read_text("utf-8"))
@@ -37,7 +38,7 @@ def service_config(engine, base="", protocol=""):
 
 
 def runtimes(engine, protocol=""):
-    if engine in ("codex", "zcode"):
+    if engine in LOCAL_AGENTS:
         return (engine,)
     if engine not in SERVICES:
         return ()

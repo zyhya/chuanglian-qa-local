@@ -443,6 +443,7 @@ async def test_local_services_reflect_login_and_config_on_worker(platform, tmp_p
             return (0 if signed_in else 1), b"private login output"
         return 0, b'{"cli":{"name":"zcode"}}'
     monkeypatch.setattr("backend.runner.cli_probe", probe)
+    monkeypatch.setattr("backend.local_agents.executable", lambda agent: None)
     for config, login, expected in [
         ({}, False, []),
         ({"config":{"defaultModelSelection":{"providerId":"test","modelId":"model"}}}, False, ["zcode"]),

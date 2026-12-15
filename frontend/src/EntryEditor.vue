@@ -29,13 +29,25 @@ const props = defineProps<{
   uploadSkill?: (file: File) => Promise<WorkflowSkill>;
   save: (kind: Kind, data: EntryInput, id?: number, logins?: EnvironmentLoginEdit) => Promise<Entry>;
 }>();
-const emit = defineEmits<{ close: []; saved: [Entry] }>();
+const emit = defineEmits<{ close: []; saved: [Entry]; refreshed: [] }>();
 const name = ref(props.entry?.name ?? ""),
   enabled = ref(props.entry?.enabled ?? props.parent?.enabled ?? true);
 const executionGroup = ref(props.entry?.executionGroup ?? '');
 const description = ref(props.entry?.description ?? ""),
   code = ref(props.entry?.code ?? ""),
   effort = ref(props.entry?.effort ?? "");
+const detecting = ref(false), detectionMessage = ref("");
+async function refreshAgents() {
+  detecting.value = true;
+  detectionMessage.value = "";
+  try {
+    await api("runner/check", "POST");
+    detectionMessage.value = "已重新检测部署机";
+    emit("refreshed");
+  } catch (e) {
+    detectionMessage.value = e instanceof Error ? e.message : "检测失败";
+  } finally { detecting.value = false; }
+}
 const localOptions = computed<AgentType[]>(() => props.localServices ?? []);
 const engine = ref<Engine | "">(props.entry?.engine || (props.entry ? "codex" : localOptions.value[0]) || ""), apiKey = ref("");
 const baseUrl = ref(props.entry?.baseUrl || ""), protocol = ref<ApiProtocol>(props.entry?.protocol || "openai-responses");
@@ -84,7 +96,7 @@ watch([selectedExecutionModel, () => props.modelOptions, refreshModels], async (
   const engine = model.engine || "codex";
   if (!isApiProvider(engine)) {
     discoveredModels.value = engine === "codex" ? [...(props.modelOptions || [])] : [];
-    if (!props.team) {
+    if (!props.team || ["opencode", "claude", "geminicli"].includes(engine)) {
       discoveredModels.value = [...new Set([...discoveredModels.value, ...props.catalog.models
         .filter(item => item.enabled && (item.engine || "codex") === engine)
         .map(item => item.code || "").filter(Boolean)])];
@@ -283,18 +295,18 @@ async function submit() {
               placeholder="https://gateway.example.com/v1" @input="apiKey = ''; code = ''; selectionValid = false" />
             <small>填写服务商提供的基础地址（Base URL）。</small>
           </label>
-          <label v-if="engine === 'codex'" class="field"
+          <label v-if="engine === 'codex' || engine === 'opencode' || engine === 'claude' || engine === 'geminicli'" class="field"
             >模型标识<input
               v-model.trim="code"
               :list="modelOptions?.length ? 'codex-model-options' : undefined"
               maxlength="128"
               pattern="(?:[A-Za-z0-9][A-Za-z0-9._:\/\-]*)?"
-              placeholder="留空使用 Codex CLI 默认模型"
+              placeholder="留空使用本机 CLI 默认模型"
             />
             <small>{{
               modelOptions?.length
                 ? "可从本机 Codex 的模型清单选择，也可以填写模型 ID。"
-                : "填写当前 Codex 账号可调用的模型 ID。"
+                : "填写本机 CLI 可调用的模型标识，留空使用其默认配置。"
             }}</small>
           </label>
           <ProviderModelPicker v-else-if="isApiProvider(engine) && team" :key="engine" :provider="engine"
@@ -347,8 +359,12 @@ async function submit() {
               <option v-for="id in agents" :key="id" :value="id">{{ runtimeNames[id] }}</option>
             </select>
           </label>
-          <small v-if="!hostedPreview && !checkingAgents && !agents.length" class="field-help" role="status">请在部署机安装并配置 Codex CLI 或 ZCode CLI，平台会自动重新检测。</small>
+          <small v-if="!hostedPreview && !checkingAgents && !agents.length" class="field-help" role="status">请在部署机安装并配置 CLI，平台每 60 秒重新检测。</small>
           <small v-else-if="agents.length" class="field-help">{{ hostedPreview ? "静态示例使用模拟 Agent。" : "已按当前部署机安装的 Agent 自动获取。" }}</small>
+          <div v-if="team && !hostedPreview" class="field-help">
+            <button type="button" class="inline-action" :disabled="detecting" @click="refreshAgents">{{ detecting ? '正在检测…' : '重新检测 Agent' }}</button>
+            <span role="status">{{ detectionMessage }}</span>
+          </div>
           <label class="field"
             >执行模型<b> *</b
             ><select v-model="modelId" required :disabled="!models.length" @change="changeExecutionModel">

@@ -43,6 +43,7 @@ coverage_contract.json 的 original_review 声明本轮必须核对的原始来�
 files 每项含 path、文件原始字节的 sha256、rules。每条含 locator、excerpt 和 status，正文定位用 qa_coverage.source_lines 获取。covered 关联准确 assertions，全量设计时还需在每条 covered 规则中填齐七项 dimensions。context 和仅首轮冒烟可用的 later 均需具体 reason，excluded 须有契约授权。原型方法填写 prototype_method：snapshot；capture（另填 capture_basis）；attachment（另填 replacement_path 和 replacement_basis）。Markdown 图片须有同批留档。环境暂未交付的场景保留用例，备注加【暂缓执行】及原因，不纳入本轮冒烟。
 """
 
+from . import local_agents
 from . import dispatch
 
 
@@ -359,6 +360,8 @@ class Runner:
     def __init__(self, store: Store):
         self.store = store
         self.active_tasks = {}
+        self.check_lock = asyncio.Lock()
+        self.local_binaries = {}
         self.dispatch_lock = asyncio.Lock()
         self.review_supported = None
         self.binary = shutil.which(os.getenv("CHUANGLIAN_CODEX_BIN", "codex"))
@@ -376,6 +379,10 @@ class Runner:
         }
 
     async def check(self):
+        async with self.check_lock:
+            await self._check()
+
+    async def _check(self):
         codex_bin = shutil.which(os.getenv("CHUANGLIAN_CODEX_BIN", "codex"))
         if codex_bin != self.binary:
             self.binary = codex_bin
@@ -432,6 +439,23 @@ class Runner:
                 "请在执行机配置 ZCode 的默认模型" if zcode_ready else zcode_note)},
         }
         runtimes = {"codex": (codex_available, codex_note), "zcode": (zcode_ready, zcode_note)}
+        local_binaries = {}
+        for agent in local_agents.NEW:
+            binary = local_agents.executable(agent)
+            ready = False
+            if binary:
+                try:
+                    rc, _ = await cli_probe(binary, ["--version"], self.store.directory)
+                    ready = rc == 0
+                except (OSError, asyncio.TimeoutError):
+                    pass
+            if ready:
+                local_binaries[agent] = binary
+            note = (f"{local_agents.NAMES[agent]} CLI 可启动，登录及模型由本机 CLI 配置决定"
+                    if ready else f"请安装或检查 {local_agents.NAMES[agent]} CLI")
+            runtimes[agent] = (ready, note)
+            engines[f"{agent}/{agent}"] = {"label": local_agents.NAMES[agent], "online": ready, "note": note}
+        self.local_binaries = local_binaries
         for engine, service in providers.SERVICES.items():
             keyed = engine in keyed_services or bool(providers.environment_key(engine))
             for runtime in providers.runtimes(engine, "openai-responses"):
@@ -965,7 +989,7 @@ class Runner:
                                     section + 'wire_api="responses"', section + 'env_key="QA_MODEL_ACCESS_KEY"',
                                     'shell_environment_policy.inherit="core"'):
                         model_args.extend(["-c", setting])
-            if selected_effort:
+            if selected_effort and runtime == "codex":
                 model_args.extend(["-c", "model_reasoning_effort=" + json.dumps(selected_effort)])
             slot = session_slot if session_slot is not None else {}
             identity = (stage_engine, stage_execution.get("modelId"), selected_model)
@@ -1132,6 +1156,11 @@ class Runner:
                                     "-c", "sandbox_workspace_write.network_access=true",
                                     *shell_settings, "-C", str(root), "-"]
                             stdin = instructions.encode()
+                        elif runtime in local_agents.NEW:
+                            instruction_file = root / f"{log_prefix}-instructions.md"
+                            instruction_file.write_text(instructions, encoding="utf-8")
+                            args, stdin = local_agents.command(runtime, self.local_binaries[runtime],
+                                selected_model, instructions, review_only=review_only, instruction_file=instruction_file)
                         else:
                             filename = f"{log_prefix}-instructions.md"
                             (root / filename).write_text(instructions, encoding="utf-8")
@@ -1164,6 +1193,10 @@ class Runner:
                                 if process and process.returncode is None:
                                     await app_server.terminate(process)
                                 raise
+                    if runtime in local_agents.NEW and getattr(process, "returncode", None) == 0:
+                        if local_agents.has_error(events_path):
+                            raise requirement_qa.ExecutionBlocked(
+                                "本机 Agent 返回错误，请检查该阶段的执行日志和 CLI 登录配置。")
                     exit_code = outcome.returncode if outcome is not None else getattr(process, "returncode", None)
                     if outcome is not None:
                         audit_result = "passed" if outcome.status == "completed" else "failed"
@@ -1345,8 +1378,9 @@ class Runner:
             runtime = config.get("agentType", "codex")
             if runtime not in providers.runtimes(engine, config.get("protocol")):
                 raise requirement_qa.ExecutionBlocked("无法识别本单选择的执行器")
-            if not (self.binary if runtime == "codex" else self.zcode):
-                raise requirement_qa.ExecutionBlocked("请安装 " + ("Codex CLI" if runtime == "codex" else "ZCode CLI"))
+            binary = self.binary if runtime == "codex" else self.zcode if runtime == "zcode" else self.local_binaries.get(runtime)
+            if not binary:
+                raise requirement_qa.ExecutionBlocked("请安装 " + local_agents.NAMES.get(runtime, runtime) + " CLI")
             try:
                 with closing(self.store.connect()) as db:
                     # An update may replace the package after this job was claimed.

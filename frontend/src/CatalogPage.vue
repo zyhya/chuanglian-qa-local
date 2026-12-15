@@ -46,7 +46,7 @@ const props = defineProps<{
   verifyModel: (id: number) => Promise<void>;
   deleteModel: (id: number) => Promise<void>;
 }>();
-const emit = defineEmits<{ saved: [string] }>();
+const emit = defineEmits<{ saved: [string]; refreshed: [] }>();
 const query = ref(""),
   show = ref(false),
   editing = ref<Entry>();
@@ -274,7 +274,7 @@ async function confirmDelete() {
       :upload-skill="uploadSkill"
       :save="save"
       @close="show = false"
-      @saved="done"
+      @saved="done" @refreshed="emit('refreshed')"
     />
     <DatabasePanel
       v-if="dbProject"

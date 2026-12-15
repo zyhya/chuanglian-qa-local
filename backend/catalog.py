@@ -62,7 +62,7 @@ class Model(Entry):
 
 
 class Agent(Entry):
-    agentType: Literal["codex", "zcode"] = "codex"
+    agentType: Literal["codex", "zcode", "opencode", "claude", "geminicli"] = "codex"
     modelId: int = Field(gt=0)
     skillId: int | None = Field(default=None, gt=0)
     isDefault: bool = False
@@ -170,6 +170,11 @@ def initialize(db):
             while db.execute("SELECT 1 FROM models WHERE name=?", (name,)).fetchone():
                 name += "（平台）"
             db.execute("INSERT INTO models(engine,name,code) VALUES(?,?,?)", (engine, name, code))
+    for engine, name in (("opencode", "OpenCode 默认模型"), ("claude", "Claude Code 默认模型"), ("geminicli", "Gemini CLI 默认模型")):
+        if not db.execute("SELECT 1 FROM models WHERE engine=?", (engine,)).fetchone():
+            while db.execute("SELECT 1 FROM models WHERE name=?", (name,)).fetchone():
+                name += "（平台）"
+            db.execute("INSERT INTO models(engine,name) VALUES(?,?)", (engine, name))
     ensure_default(db)
     if migrate_stage_models:
         # Preserve the previous local review override for the default Codex executor.

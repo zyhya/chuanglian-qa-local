@@ -1028,12 +1028,17 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
         result["maxParallel"] = workspace_read.dispatch.capacity()
         if models:
             result["localServices"] = [
-                agent for agent in ("codex", "zcode")
+                agent for agent in ("codex", "zcode", "opencode", "claude", "geminicli")
                 if runner.info["engines"].get(f"{agent}/{agent}", {}).get("online")
             ] if runner.info["checkedAt"] else None
         if profiles:
             result["profiles"] = rows
         return result
+
+    @api.post("/runner/check", dependencies=[Depends(same_origin)])
+    async def check_runner(request: Request):
+        await request.app.state.runner.check()
+        return {"checkedAt": request.app.state.runner.info["checkedAt"]}
 
     @api.post("/models/{provider}/options", dependencies=[Depends(same_origin)])
     def provider_options(provider: str, body: ProviderModelQuery, request: Request):

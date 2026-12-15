@@ -12,11 +12,11 @@ export const names = {
 } as const;
 export type Kind = keyof typeof names;
 export type ApiProvider = keyof typeof services;
-export type Engine = "codex" | "zcode" | ApiProvider;
-export type AgentType = "codex" | "zcode";
+export type Engine = AgentType | ApiProvider;
+export type AgentType = "codex" | "zcode" | "opencode" | "claude" | "geminicli";
 export type ApiProtocol = "openai-chat-completions" | "openai-responses";
-export const runtimeNames: Record<AgentType, string> = {codex: "Codex", zcode: "ZCode"};
-export const engineNames = { codex: "Codex 本机登录", zcode: "ZCode 本机配置",
+export const runtimeNames: Record<AgentType, string> = {codex: "Codex", zcode: "ZCode", opencode: "OpenCode", claude: "Claude Code", geminicli: "Gemini CLI"};
+export const engineNames = { codex: "Codex 本机登录", zcode: "ZCode 本机配置", opencode: "OpenCode 本机配置", claude: "Claude Code 本机配置", geminicli: "Gemini CLI 本机配置",
   ...Object.fromEntries(Object.entries(services).map(([id, s]) => [id, s.name])) } as Record<Engine, string>;
 export const apiProviders = Object.keys(services) as ApiProvider[];
 export function isApiProvider(engine: Engine | ""): engine is ApiProvider {
@@ -141,6 +141,9 @@ export function initialCatalog(): Catalog {
       { id: 1, name: "Codex 默认模型", enabled: true, code: "", effort: "" },
       { id: 2, name: "DeepSeek", engine: "deepseek", enabled: true, code: "deepseek-flash", effort: "" },
       { id: 3, name: "ZCode 默认模型", engine: "zcode", enabled: true, code: "", effort: "" },
+      { id: 4, name: "OpenCode 默认模型", engine: "opencode", enabled: true, code: "", effort: "" },
+      { id: 5, name: "Claude Code 默认模型", engine: "claude", enabled: true, code: "", effort: "" },
+      { id: 6, name: "Gemini CLI 默认模型", engine: "geminicli", enabled: true, code: "", effort: "" },
     ],
     agents: [
       {

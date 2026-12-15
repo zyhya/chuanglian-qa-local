@@ -203,7 +203,7 @@ watch(() => {
 }, async (needed, _, cleanup) => {
   if (!needed) return;
   if (!isLocal) {
-    demoCapabilities.value = { agentOptions: ["codex", "zcode"], localServices: ["codex", "zcode"], modelOptions: [] };
+    demoCapabilities.value = { agentOptions: ["codex", "zcode", "opencode", "claude", "geminicli"], localServices: ["codex", "zcode", "opencode", "claude", "geminicli"], modelOptions: [] };
     return;
   }
   const controller = new AbortController();
@@ -1551,7 +1551,7 @@ async function logout() {
           :tickets="demo ? demoRecords : []"
           :project-counts="demo ? undefined : projectCounts"
           :save="saveEntry"
-          @saved="notify"
+          @saved="notify" @refreshed="runnerRefresh++"
         />
         <div v-else-if="projectSection && (demo || catalogReady) && !teamUnavailable" class="panel empty">
           <h3>{{ productId === undefined ? "未找到该项目" : "当前项目下未找到该产品" }}</h3>
