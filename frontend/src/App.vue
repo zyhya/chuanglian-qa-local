@@ -196,8 +196,10 @@ const demoCapabilities = ref<{ agentOptions: AgentType[] | null; localServices: 
   agentOptions: null, localServices: null, modelOptions: [],
 });
 const workspaceCapabilities = computed(() => demo.value ? demoCapabilities.value : runner.value);
+const runnerRefresh = ref(0);
 watch(() => {
   if (!demo.value) return "";
+  void runnerRefresh.value;
   if (form.value) return "submission";
   return page.value === "agents" || page.value === "models" ? page.value : "";
 }, async (needed, _, cleanup) => {
@@ -217,7 +219,6 @@ watch(() => {
 }, { immediate: true });
 const profilesLoaded = ref(false);
 const runnerLoading = ref(false);
-const runnerRefresh = ref(0);
 const statusProfiles = computed<ExecutorStatus[]>(() => {
   if (!demo.value) return runner.value.profiles;
   return catalog.value.agents.map(a => {
@@ -736,7 +737,7 @@ watch(
   [
     ready,
     () =>
-      page.value === "models"
+      page.value === "models" || page.value === "agents"
         ? "models"
         : page.value === "runner" || form.value
           ? "profiles"

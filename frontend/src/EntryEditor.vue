@@ -48,6 +48,28 @@ async function refreshAgents() {
     detectionMessage.value = e instanceof Error ? e.message : "检测失败";
   } finally { detecting.value = false; }
 }
+const stageRefreshMessage = ref("");
+async function refreshStageModels() {
+  if (detecting.value) return;
+  const model = selectedExecutionModel.value;
+  if (!model) return;
+  stageRefreshMessage.value = "";
+  if (isApiProvider(model.engine || "codex")) {
+    refreshModels.value++;
+    return;
+  }
+  if (hostedPreview) return;
+  detecting.value = true;
+  try {
+    await api("runner/check", "POST");
+    emit("refreshed");
+    stageRefreshMessage.value = "已重新检测部署机，正在更新模型列表。";
+  } catch (e) {
+    stageRefreshMessage.value = e instanceof Error ? e.message : "模型列表刷新失败";
+  } finally {
+    detecting.value = false;
+  }
+}
 const localOptions = computed<AgentType[]>(() => props.localServices ?? []);
 const engine = ref<Engine | "">(props.entry?.engine || (props.entry ? "codex" : localOptions.value[0]) || ""), apiKey = ref("");
 const baseUrl = ref(props.entry?.baseUrl || ""), protocol = ref<ApiProtocol>(props.entry?.protocol || "openai-responses");
@@ -385,7 +407,11 @@ async function submit() {
             <small v-if="discoveryState === 'loading'" class="field-help">正在获取模型列表…</small>
             <small v-else-if="discoveryState === 'error'" class="field-help">{{ discoveryError }}</small>
             <small v-else-if="discoveryState === 'ready' && !discoveredModels.length" class="field-help">暂无可获取的模型列表，可继续使用继承或已保存的配置。</small>
-            <button v-if="selectedExecutionModel && isApiProvider(selectedExecutionModel.engine || 'codex')" type="button" class="inline-action" @click="refreshModels++">刷新模型列表</button>
+            <button v-if="selectedExecutionModel && (isApiProvider(selectedExecutionModel.engine || 'codex') ||
+              ((selectedExecutionModel.engine || 'codex') === 'codex' && !hostedPreview))"
+              type="button" class="inline-action" :disabled="detecting || discoveryState === 'loading'"
+              @click="refreshStageModels">{{ detecting ? '正在检测…' : '刷新模型列表' }}</button>
+            <small v-if="stageRefreshMessage" class="field-help" role="status">{{ stageRefreshMessage }}</small>
             <label v-for="(label, stage) in stageModelLabels" :key="stage" class="field">
               {{ label }}
               <select :value="stageSelection(stage)" @change="selectStage(stage, ($event.target as HTMLSelectElement).value)">
