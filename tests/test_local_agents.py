@@ -34,3 +34,23 @@ async def test_local_discovery_and_recheck(tmp_path, monkeypatch):
     monkeypatch.setattr(local_agents, "executable", lambda agent: None)
     await runner.check()
     assert "opencode" not in runner.info["agentOptions"] and not runner.local_binaries
+
+
+def test_generated_review_model_moves_to_stage_without_changing_execution(tmp_path):
+    import json
+    from contextlib import closing
+    store = Store(tmp_path / "db")
+    with closing(store.connect()) as db:
+        primary = db.execute("SELECT modelId FROM agents LIMIT 1").fetchone()[0]
+        legacy = db.execute("""INSERT INTO models(name,engine,code,effort)
+            VALUES('Codex 评审模型','codex','gpt-6.2-sol','medium')""").lastrowid
+        db.execute("UPDATE agents SET stageModels=? WHERE modelId=?", (json.dumps({"review": legacy}), primary))
+        from backend.catalog import migrate_generated_review_models
+        migrate_generated_review_models(db)
+        agent = db.execute("SELECT stageModels,stageCodes,stageEfforts FROM agents WHERE modelId=?", (primary,)).fetchone()
+        assert json.loads(agent["stageModels"]) == {}
+        assert json.loads(agent["stageCodes"]) == {"review": "gpt-6.2-sol"}
+        assert json.loads(agent["stageEfforts"]) == {"review": "medium"}
+        assert db.execute("SELECT deleted FROM models WHERE id=?", (legacy,)).fetchone()[0] == 1
+        assert db.execute("SELECT deleted FROM models WHERE id=?", (primary,)).fetchone()[0] == 0
+        db.commit()

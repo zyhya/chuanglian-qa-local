@@ -81,6 +81,39 @@ class MissingEntry(LookupError):
     pass
 
 
+def migrate_generated_review_models(db):
+    """Move untouched legacy review overrides into the executor's stage settings."""
+    import re
+    candidates = db.execute("""SELECT id,name,code,effort FROM models
+        WHERE engine='codex' AND deleted=0 AND configRevision=0 AND baseUrl='' AND code<>''""").fetchall()
+    for model in candidates:
+        if not re.fullmatch(r"Codex 评审模型(?:（迁移）)*", model["name"]):
+            continue
+        if db.execute("SELECT 1 FROM agents WHERE modelId=?", (model["id"],)).fetchone():
+            continue
+        references = []
+        safe = True
+        for agent in db.execute("""SELECT a.id,a.stageModels,a.stageCodes,a.stageEfforts,m.engine
+                FROM agents a JOIN models m ON m.id=a.modelId"""):
+            stages = json.loads(agent["stageModels"])
+            matches = [stage for stage, mid in stages.items() if mid == model["id"]]
+            if not matches:
+                continue
+            codes = json.loads(agent["stageCodes"])
+            efforts = json.loads(agent["stageEfforts"])
+            if agent["engine"] != "codex" or any(stage in codes for stage in matches):
+                safe = False
+                break
+            for stage in matches:
+                del stages[stage]
+                codes[stage] = model["code"]
+                efforts[stage] = model["effort"]
+            references.append((json.dumps(stages), json.dumps(codes), json.dumps(efforts), agent["id"]))
+        if safe and references:
+            db.executemany("UPDATE agents SET stageModels=?,stageCodes=?,stageEfforts=? WHERE id=?", references)
+            db.execute("UPDATE models SET deleted=1,enabled=0,name=id||char(0) WHERE id=?", (model["id"],))
+
+
 def initialize(db):
     db.executescript("""
         CREATE TABLE IF NOT EXISTS projects (
@@ -183,17 +216,9 @@ def initialize(db):
         default = db.execute("""SELECT a.id FROM agents a JOIN models m ON m.id=a.modelId
             WHERE a.isDefault=1 AND a.agentType='codex' AND m.engine='codex'""").fetchone()
         if default and review_code and review_effort in ("", "low", "medium", "high", "xhigh", "max", "ultra"):
-            model = db.execute("""SELECT id FROM models WHERE engine='codex' AND code=? AND effort=?
-                AND enabled=1 AND deleted=0 LIMIT 1""", (review_code, review_effort)).fetchone()
-            if not model:
-                name = "Codex 评审模型"
-                while db.execute("SELECT 1 FROM models WHERE name=?", (name,)).fetchone():
-                    name += "（迁移）"
-                model_id = db.execute("INSERT INTO models(name,engine,code,effort) VALUES(?,'codex',?,?)",
-                                      (name, review_code, review_effort)).lastrowid
-            else:
-                model_id = model["id"]
-            db.execute("UPDATE agents SET stageModels=? WHERE id=?", (json.dumps({"review": model_id}), default["id"]))
+            db.execute("UPDATE agents SET stageCodes=?,stageEfforts=? WHERE id=?",
+                       (json.dumps({"review": review_code}), json.dumps({"review": review_effort}), default["id"]))
+    migrate_generated_review_models(db)
     for row in db.execute(
         "SELECT id,payload FROM tickets WHERE json_extract(payload,'$.projectId') IS NULL"
     ).fetchall():
