@@ -988,7 +988,7 @@ export async function draft(
     sources: [],
     record: {
       title: def["用例标题"],
-      severity: "一般",
+      severity: "待评估",
       data: def["测试数据"],
       environmentIds: report.target.environmentIds,
       version: report.target.version,
@@ -1071,6 +1071,7 @@ function applyDemoIssue(d: DemoTicket, i: Issue, body: IssueChange) {
   let note = actionNames[action],
     state = r.state;
   if (action === "confirm") {
+    const oldSeverity = text(r.record.severity) || "待评估";
     for (const k of [
       "title",
       "steps",
@@ -1079,6 +1080,8 @@ function applyDemoIssue(d: DemoTicket, i: Issue, body: IssueChange) {
       "preconditions",
       "evidence",
       "data",
+      "severity",
+      "severityReason",
     ])
       if (record?.[k] !== undefined) r.record[k] = record[k].trim();
     if (
@@ -1087,6 +1090,12 @@ function applyDemoIssue(d: DemoTicket, i: Issue, body: IssueChange) {
       )
     )
       throw Error("请补齐标题、复现步骤、预期与实际结果");
+    const newSeverity = text(r.record.severity) || "待评估";
+    if (newSeverity !== oldSeverity && !["致命", "严重", "一般", "轻微"].includes(newSeverity))
+      throw Error("严重程度仅允许致命、严重、一般、轻微");
+    if (newSeverity === "待评估") throw Error("请评估缺陷严重程度");
+    if (newSeverity !== oldSeverity && !text(r.record.severityReason).trim()) throw Error("请填写严重程度判定依据");
+    if (newSeverity !== oldSeverity) note += ` · 严重程度 ${oldSeverity} → ${newSeverity} · ${text(r.record.severityReason)}`;
     r.external = external?.trim() ?? r.external;
     state = "open";
   } else if (action === "assign") {

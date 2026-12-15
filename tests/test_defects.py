@@ -58,7 +58,7 @@ async def test_batch_defects_is_atomic_and_available_to_ticket_owner(platform):
     root = f"/api/tickets/{tid}"
     uid, personal = await account(client, "batch-owner", await role(client, "批量缺陷本人", ["my-tickets"]))
     (await client.put(root + "/submitter", headers=HEADERS, json={"accountId": uid})).raise_for_status()
-    record = {"title": "库存异常", "steps": ["查库存"], "expected": "10", "actual": "9"}
+    record = {"severity": "一般", "title": "库存异常", "steps": ["查库存"], "expected": "10", "actual": "9"}
     with quality.transaction(store, True) as db:
         ids = [defects.insert(db, tid, "t1", pid, record, f"BUG-BATCH-{i}") for i in (1, 2)]
     (await client.post("/api/auth/login", headers=HEADERS, json=personal)).raise_for_status()
@@ -919,3 +919,51 @@ async def test_all_linked_originals_required_before_closure(platform):
     assert (
         await client.post(path, headers=HEADERS, json={"action": "close"})
     ).status_code == 409
+
+
+@pytest.mark.anyio
+async def test_severity_assessment_confirmation_and_exports(platform):
+    client, store = platform
+    await authenticated(client)
+    tid, pid, _ = setup_ticket(store)
+    root = f"/api/tickets/{tid}"
+    with quality.transaction(store, True) as db:
+        ids = [defects.insert(db, tid, "t1", pid, {
+            "title": "库存异常", "steps": "查库存", "expected": "10", "actual": "9",
+            "severity": defects.PENDING_SEVERITY,
+        }, f"BUG-SEV-{i}") for i in (1, 2)]
+    endpoint = root + f"/issues/{ids[0]}"
+    async def confirm(record=None):
+        return await client.post(endpoint, headers=HEADERS, json={"action": "confirm", "record": record})
+    assert (await confirm()).status_code == 409
+    assert (await confirm({"severity": "致命"})).status_code == 409
+    assert (await confirm({"severity": "未知", "severityReason": "影响业务"})).status_code == 409
+    assert (await confirm({"severity": "致命", "severityReason": "所有用户无法读取订单"})).status_code == 200
+    book = (await client.get(root + "/quality")).json()
+    issue = next(i for i in book["issues"] if i["id"] == ids[0])
+    assert issue["record"]["severity"] == "致命"
+    assert "所有用户无法读取订单" in issue["events"][0]["detail"]
+    other = next(i for i in book["issues"] if i["id"] == ids[1])
+    batch = {"action": "confirm", "issues": [{"id": other["id"], "revision": other["revision"]}],
+             "record": {"severity": "严重", "severityReason": "关键保存失败"}}
+    assert (await client.post(root + "/issues/batch", headers=HEADERS, json=batch)).status_code == 200
+    bad = batch | {"record": {"title": "批量修改"}}
+    assert (await client.post(root + "/issues/batch", headers=HEADERS, json=bad)).status_code == 409
+    exported = (await client.get(root + "/casework/export/defects")).json()["bugs"]
+    assert {r["严重程度"] for r in exported} == {"致命", "严重"}
+    assert all(r["严重程度判定依据"] for r in exported)
+    xlsx = await client.get(root + "/casework/defects.xlsx")
+    xlsx.raise_for_status()
+    sheet = load_workbook(io.BytesIO(xlsx.content)).active
+    rows = list(sheet.values)
+    severity_col = rows[0].index("严重程度")
+    reason_col = rows[0].index("严重程度判定依据")
+    assert {row[severity_col] for row in rows[1:]} == {"致命", "严重"}
+    assert all(row[reason_col] for row in rows[1:])
+    xlsx.raise_for_status()
+    sheet = load_workbook(io.BytesIO(xlsx.content)).active
+    rows = list(sheet.values)
+    severity_col = rows[0].index("严重程度")
+    reason_col = rows[0].index("严重程度判定依据")
+    assert {row[severity_col] for row in rows[1:]} == {"致命", "严重"}
+    assert all(row[reason_col] for row in rows[1:])

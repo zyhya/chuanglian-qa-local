@@ -400,8 +400,10 @@ def routes(same_origin, require_user):
             ids = [item.id for item in body.issues]
             if len(ids) != len(set(ids)):
                 raise ValueError("请勿重复选择同一缺陷")
-            if body.record is not None or body.external is not None:
-                raise ValueError("缺陷详情及外部编号须逐条维护")
+            if body.external is not None or (body.record is not None and (
+                body.action != "confirm" or not body.record.keys() <= {"severity", "severityReason"}
+            )):
+                raise ValueError("批量确认仅可统一严重程度及判定依据，其他详情须逐条维护")
             for item in body.issues:
                 issue = retests.issue_row(db, tid, item.id)
                 try:

@@ -5,6 +5,9 @@ import re
 
 from . import quality as q
 
+SEVERITIES = ("致命", "严重", "一般", "轻微")
+PENDING_SEVERITY = "待评估"
+
 STATES = dict(
     draft="待确认",
     open="待分配",
@@ -115,7 +118,7 @@ def source_record(target, source):
         actual=o.get("actual_result") or o.get("reason", ""),
         evidence=o.get("evidence", []),
         data=d.get("测试数据") or o.get("test_data", ""),
-        severity="一般",
+        severity=PENDING_SEVERITY,
     )
 
 
@@ -226,6 +229,8 @@ def sync(db, tid, batch, records):
         first = sources.get(codes[0], {}) if codes else {}
         record = source_record(target, first)
         record.update({key: raw[name] for key, name in FIELDS.items() if raw.get(name)})
+        if raw.get("严重程度判定依据"):
+            record["severityReason"] = raw["严重程度判定依据"]
         if raw.get("evidence_details"):
             record["evidenceDetails"] = raw["evidence_details"]
         if linked:
@@ -331,6 +336,8 @@ def export_rows(db, tid):
         record = json.loads(i["record"])
         bug = raw.get((ref, i["number"]), {}).copy()
         bug.update({name: record[k] for k, name in FIELDS.items() if k in record})
+        if record.get("severityReason"):
+            bug["严重程度判定依据"] = record["severityReason"]
         bug.update(
             发现版本=record.get("version", ""),
             缺陷编号=number(i),

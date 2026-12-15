@@ -308,7 +308,15 @@ def change_issue(db, tid, iid, body, actor):
     changes = {}
     if action in ("confirm", "save"):
         values = json.loads(issue["record"])
+        old_severity = values.get("severity") or defects.PENDING_SEVERITY
         for key, value in (body.record or {}).items():
+            if key in ("severity", "severityReason"):
+                value = value.strip()
+                if key == "severity" and value != old_severity and value not in defects.SEVERITIES:
+                    raise ValueError("严重程度仅允许致命、严重、一般、轻微")
+                if key == "severityReason" and len(value) > 2000:
+                    raise ValueError("严重程度判定依据最多 2000 字")
+                values[key] = value
             if key in (
                 "title",
                 "steps",
@@ -319,15 +327,26 @@ def change_issue(db, tid, iid, body, actor):
                 "data",
             ):
                 values[key] = value.strip()
+        severity = values.get("severity") or defects.PENDING_SEVERITY
+        if severity != old_severity and not values.get("severityReason", "").strip():
+            raise ValueError("请填写严重程度判定依据")
         if action == "confirm":
             if not all(
                 values.get(k) and str(values[k]).strip()
                 for k in ("title", "steps", "expected", "actual")
             ):
                 raise ValueError("请补齐标题、复现步骤、预期与实际结果")
+            if severity not in defects.SEVERITIES and severity != old_severity:
+                raise ValueError("请选择有效的严重程度")
+            if severity == defects.PENDING_SEVERITY or not severity:
+                raise ValueError("请评估缺陷严重程度")
             state, detail = "open", "确认缺陷"
+            if severity != old_severity:
+                detail += f" · 严重程度 {old_severity} → {severity} · {values['severityReason']}"
         else:
             detail = "补充缺陷信息"
+            if severity != old_severity:
+                detail += f" · 严重程度 {old_severity} → {severity} · {values['severityReason']}"
         changes["record"] = q.encode(values)
         if body.external is not None:
             changes["external"] = body.external.strip()

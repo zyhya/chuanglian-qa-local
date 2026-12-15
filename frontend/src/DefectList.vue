@@ -40,10 +40,13 @@ const emit = defineEmits<{ retest: [issue: Issue]; updated: []; repositorySaved:
 const query = ref(""),
   filter = ref(""),
   severityOrder = ref(""),
+  severityFilter = ref(""),
   page = ref(1);
-const severity = (i: Issue) => text(i.record.severity) || "一般";
+const severityLevels = ["致命", "严重", "一般", "轻微"];
+const severity = (i: Issue) => text(i.record.severity) || "待评估";
 function severityRank(i: Issue) {
   const label = severity(i).trim().toLowerCase();
+  if (label === "待评估") return 5;
   if (/致命|紧急|阻断|\bs1\b|\bp0\b|critical|blocker/.test(label)) return 1;
   if (/严重|高|\bs2\b|\bp1\b|major|high/.test(label)) return 2;
   if (/轻微|建议|低|\bs4\b|\bp3\b|minor|low|trivial/.test(label)) return 4;
@@ -53,12 +56,16 @@ const filtered = computed(() => {
   const rows = p.book.issues.filter(
     (i) =>
       (!filter.value || i.state === filter.value) &&
+      (!severityFilter.value || severity(i) === severityFilter.value) &&
       (i.number + " " + text(i.record.title))
         .toLowerCase()
         .includes(query.value.trim().toLowerCase()),
   );
   if (severityOrder.value)
-    rows.sort((a, b) => (severityRank(a) - severityRank(b)) * (severityOrder.value === "high" ? 1 : -1));
+    rows.sort((a, b) => {
+      const x = severityRank(a), y = severityRank(b);
+      return x === 5 || y === 5 ? x - y : (x - y) * (severityOrder.value === "high" ? 1 : -1);
+    });
   return rows;
 });
 const pages = computed(() =>
@@ -67,7 +74,7 @@ const pages = computed(() =>
 const visible = computed(() =>
   filtered.value.slice((page.value - 1) * 15, page.value * 15),
 );
-watch([query, filter, severityOrder], () => (page.value = 1));
+watch([query, filter, severityOrder, severityFilter], () => (page.value = 1));
 watch(pages, (n) => (page.value = Math.min(n, page.value)));
 const base = computed(() => "/api/tickets/" + p.ticket.id + "/casework/");
 const selected = ref<Issue>(),
@@ -81,6 +88,7 @@ const picked = ref(new Map<number, Issue>());
 const batchRows = ref<Issue[]>([]);
 const batchMode = ref<BatchIssueAction>();
 const batchForm = ref<IssueChange>({ action: "" });
+const batchSeverity = ref(""), batchSeverityReason = ref("");
 const bulkOptions = batchIssueActions.map(action => ({
   action, label: `批量${actionNames[action]}`,
 }));
@@ -96,7 +104,7 @@ const availableActions = computed(() => batchIssueActions.filter(action =>
 const canSelect = (i: Issue) => batchIssueActions.some(action => issueActions[i.state]?.includes(action));
 const selectablePage = computed(() => visible.value.filter(canSelect));
 const pageSelected = computed(() => selectablePage.value.filter(i => picked.value.has(i.id)).length);
-watch([query, filter, () => p.ticket.id, () => p.space], () => picked.value.clear());
+watch([query, filter, severityFilter, () => p.ticket.id, () => p.space], () => picked.value.clear());
 
 function toggleIssues(rows: Issue[], checked: boolean) {
   for (const row of rows) {
@@ -110,6 +118,7 @@ function openBatch(action: BatchIssueAction) {
   batchRows.value = [...picked.value.values()];
   batchMode.value = action;
   batchForm.value = { action };
+  batchSeverity.value = batchSeverityReason.value = "";
   notice.value = error.value = "";
 }
 
@@ -123,7 +132,11 @@ async function saveBatch() {
   busy.value = true;
   error.value = "";
   try {
-    await updateIssues(p.space, p.ticket, batchRows.value, { ...batchForm.value, action });
+    const payload = { ...batchForm.value, action };
+    if (action === "confirm" && batchSeverity.value) {
+      payload.record = { severity: batchSeverity.value, severityReason: batchSeverityReason.value };
+    }
+    await updateIssues(p.space, p.ticket, batchRows.value, payload);
     notice.value = `${bulkNotices[action]} ${batchRows.value.length} 条缺陷`;
     picked.value.clear();
     batchMode.value = undefined;
@@ -189,7 +202,7 @@ function open(i: Issue, action: string) {
     ...(action === "confirm" ? { external: i.external } : {}),
   };
   fields.value = Object.fromEntries(
-    [...Object.keys(editable), "evidence"].map((k) => [k, text(i.record[k])]),
+    [...Object.keys(editable), "evidence", "severity", "severityReason"].map((k) => [k, text(i.record[k])]),
   );
 }
 function close() {
@@ -211,9 +224,7 @@ async function save() {
     const data = { ...form.value };
     if (mode.value === "confirm")
       data.record = Object.fromEntries(
-        Object.entries(fields.value).filter(
-          ([k, v]) => v !== text(i.record[k]),
-        ),
+        Object.entries(fields.value).filter(([k, v]) => v !== text(i.record[k])),
       );
     await updateIssue(p.space, p.ticket, i, data);
     notice.value =
@@ -247,6 +258,7 @@ async function download(xlsx: boolean) {
         : 0,
     record: {
       缺陷编号: i.number,
+      严重程度判定依据: text(i.record.severityReason),
       标题: i.record.title,
       严重程度: severity(i),
       状态: issueStates[i.state],
@@ -329,6 +341,10 @@ async function download(xlsx: boolean) {
         </select>
       </label>
       <label class="case-select">
+        <select v-model="severityFilter" aria-label="筛选严重程度">
+          <option value="">全部严重程度</option>
+          <option v-for="level in [...severityLevels, '待评估']" :key="level" :value="level">{{ level }}</option>
+        </select>
         <select v-model="severityOrder" aria-label="按严重程度排序">
           <option value="">默认排序</option>
           <option value="high">严重程度从高到低</option>
@@ -440,6 +456,7 @@ async function download(xlsx: boolean) {
         @click="
           query = '';
           filter = '';
+          severityFilter = '';
         "
       >
         清除筛选
@@ -480,6 +497,17 @@ async function download(xlsx: boolean) {
         <ul class="bulk-defect-list">
           <li v-for="row in batchRows" :key="row.id"><code>{{ row.number }}</code> {{ row.record.title }}</li>
         </ul>
+        <template v-if="batchMode === 'confirm'">
+          <label class="field">统一严重程度
+            <select v-model="batchSeverity" :required="batchRows.some(i => severity(i) === '待评估')">
+              <option value="">保留各条已有等级</option>
+              <option v-for="level in severityLevels" :key="level" :value="level">{{ level }}</option>
+            </select>
+          </label>
+          <label v-if="batchSeverity" class="field">判定依据 <b>*</b>
+            <textarea v-model.trim="batchSeverityReason" maxlength="2000" required />
+          </label>
+        </template>
         <label v-if="batchMode === 'assign'" class="field">处理人
           <input v-model.trim="batchForm.handler" maxlength="80" required />
         </label>
@@ -537,6 +565,9 @@ async function download(xlsx: boolean) {
             </dd>
             <dt>测试环境</dt>
             <dd>{{ env(issue) }}</dd>
+            <template v-if="issue.record.severityReason">
+              <dt>严重程度判定依据</dt><dd>{{ issue.record.severityReason }}</dd>
+            </template>
             <template v-if="issue.parent"
               ><dt>关联缺陷</dt>
               <dd>
@@ -569,6 +600,18 @@ async function download(xlsx: boolean) {
           </template>
         </dl>
         <template v-if="mode === 'confirm'">
+          <label class="field">严重程度 <b>*</b>
+            <select v-model="fields.severity" required>
+              <option value="" disabled>请选择严重程度</option>
+              <option v-if="fields.severity && !severityLevels.includes(fields.severity)" :value="fields.severity" disabled>{{ fields.severity }}（请选择等级）</option>
+              <option v-for="level in severityLevels" :key="level" :value="level">{{ level }}</option>
+            </select>
+          </label>
+          <label class="field">严重程度判定依据
+            <textarea v-model.trim="fields.severityReason" maxlength="2000"
+              :required="fields.severity !== text(issue.record.severity)"
+              placeholder="说明影响范围、业务后果及相关证据，修改等级时必填" />
+          </label>
           <label class="field" v-for="(label, k) in editable" :key="k"
             >{{ label }}
             <b v-if="['title', 'steps', 'expected', 'actual'].includes(k)">*</b>

@@ -51,7 +51,7 @@ def fixture(store, tid):
             0,
             dict(
                 defects=[
-                    {"缺陷编号": "BUG-1", "标题": "旧值", "用例编号": "C1", "证据": raw}
+                    {"缺陷编号": "BUG-1", "严重程度": "一般", "标题": "旧值", "用例编号": "C1", "证据": raw}
                 ],
                 assets={"evidence": str(archive.relative_to(root))},
             ),

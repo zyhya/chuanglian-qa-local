@@ -17,7 +17,8 @@ def current_defects(db, ticket_id):
         {
             "缺陷编号": row["number"] or f"DEF-{row['id']:04d}",
             "标题": record.get("title") or "缺陷",
-            "严重程度": record.get("severity"),
+            "严重程度": record.get("severity") or defects.PENDING_SEVERITY,
+            "严重程度判定依据": record.get("severityReason", ""),
             "状态": defects.STATES.get(row["state"], row["state"]),
             "验收结论": {"close": "修复复测验收通过", "dismiss": "直接关闭"}.get(row["action"]),
             "修复版本": row["fix_version"],

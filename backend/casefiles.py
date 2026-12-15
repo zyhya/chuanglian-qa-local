@@ -94,13 +94,14 @@ def defect_workbook(records):
         "外部缺陷单",
         "备注",
         "执行批次",
+        "严重程度判定依据",
     ]
     wb = Workbook()
     sheet = wb.active
     sheet.title = "缺陷报告"
     sheet.append(columns)
     for cell, width in zip(
-        sheet[1], [18, 12, 12, 20, 22, 36, 42, 76, 45, 45, 32, 35, 18, 42, 14, 40, 16, 48, 18, 28, 40, 20]
+        sheet[1], [18, 12, 12, 20, 22, 36, 42, 76, 45, 45, 32, 35, 18, 42, 14, 40, 16, 48, 18, 28, 40, 20, 42]
     ):
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = PatternFill("solid", fgColor="54469B")

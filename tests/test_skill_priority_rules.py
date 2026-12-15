@@ -26,3 +26,20 @@ def test_bundled_workflows_share_priority_rules():
                 text = package.read(member).decode()
                 assert "核对优先级" in text
                 assert "优先级与冒烟标记分别核对" in text
+
+
+def test_bundled_defect_severity_rules():
+    manifest = json.loads((ASSETS / "workflow-skill-versions.json").read_text())
+    for filename, entry in zip(
+        ("a-e2e-test-workflow.zip", "a-e2e-test-workflow-playwright.zip"), manifest
+    ):
+        _, _, digest, _ = prepare(filename, (ASSETS / filename).read_bytes())
+        assert digest == entry["digest"]
+        with ZipFile(ASSETS / filename) as package:
+            for member in ("references/defect-record.md",
+                           "assets/starter-repo/workflow/defect_record_standard.md"):
+                content = package.read(member).decode()
+                assert "严重程度判定" in content
+                assert all(f"| {level} |" in content for level in ("致命", "严重", "一般", "轻微"))
+                assert "待评估" in content
+            assert "严重程度判定依据" in package.read("assets/starter-repo/framework/report.py").decode()
