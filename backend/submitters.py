@@ -242,8 +242,13 @@ def inbox(db, account_id):
         FROM submitter_data_notifications n JOIN ticket_submitters s USING (ticket_id,account_id)
         JOIN tickets t ON t.id=n.ticket_id
         WHERE n.account_id=? AND n.attempt='t'||(1+(SELECT count(*) FROM ticket_attempts WHERE ticket_id=t.id))
+        UNION ALL
+        SELECT n.id,n.ticket_id,1,n.created,n.read_at,'budget',b.state,t.payload->>'$.title'
+        FROM submitter_budget_notifications n JOIN ticket_submitters s USING (ticket_id,account_id)
+        JOIN tickets t ON t.id=n.ticket_id JOIN qa_data_budgets b ON b.id=n.budget
+        WHERE n.account_id=?
     """
-    args = (account_id, account_id, account_id)
+    args = (account_id, account_id, account_id, account_id)
     rows = db.execute(f"SELECT * FROM ({visible}) ORDER BY created DESC,id DESC LIMIT 100", args).fetchall()
     unread = db.execute(f"SELECT count(*) FROM ({visible}) WHERE readAt IS NULL", args).fetchone()[0]
     return {"items": [dict(row) for row in rows], "unread": unread}
@@ -254,6 +259,7 @@ def mark_read(db, account_id, notice_id, stamp, kind="questions"):
         "questions": "submitter_notifications",
         "preflight": "submitter_preflight_notifications",
         "data": "submitter_data_notifications",
+        "budget": "submitter_budget_notifications",
     }[kind]
     return bool(db.execute(f"""
         UPDATE {table} SET read_at=coalesce(read_at,?)

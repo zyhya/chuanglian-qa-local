@@ -1,5 +1,6 @@
 """Check sample readiness before releasing an approved set of business tests."""
 
+import asyncio
 import hashlib
 import json
 import re
@@ -8,7 +9,7 @@ from pathlib import Path
 from shutil import copyfile
 from urllib.parse import urlsplit
 
-from . import casefiles, product_datasets, quality, submitters, test_data
+from . import data_budget, casefiles, product_datasets, quality, submitters, test_data
 from .requirement_qa import ExecutionBlocked
 
 
@@ -760,6 +761,62 @@ select 只查找，absent 只查重。保留本轮标记，按实际记录 ID �
             if current.get(case_id) != expected:
                 raise ExecutionBlocked("测试数据准备修复修改了已核验就绪的数据、业务标识或证据。")
 
+    budget_plans = {code: requested_plans[code] for code in cases}
+    budget_items = data_budget.plan_items(budget_plans)
+    inventory = {}
+    inventory_request = root / "qa-data-inventory-request.json"
+    inventory_output = root / "qa-data-inventory.json"
+    if any(i["mode"] == "select_or_create" for i in budget_items):
+        inventory_output.unlink(missing_ok=True)
+        test_data.write_json(inventory_request, {
+            "target_key": scope["target_key"], "environments": scope["environments"],
+            "items": budget_items, "plans": budget_plans
+        })
+        try:
+            await invoke(f"""
+只读核验本批数据创建前的现有样本。读取 qa-data-inventory-request.json。
+仅对 select_or_create 项通过已授权入口查询符合条件的专用测试数据，按业务 ID 去重并核对角色、环境和状态。
+禁止创建、修改、导入或删除业务数据。查询失败时跳过该项，不得把失败记为零。
+每项写本批脱敏证据 JSON，包含 target_key、item（请求中 id）、source、checked_at、found（不超过目标数）。
+将 {{"target_key": "本批目标键", "items": [{{"item": "用例编号:数据键", "evidence": "相对证据路径"}}]}}
+写入 qa-data-inventory.json。只保留数量和必要证据，不输出账号凭据或业务明细。
+使用本单已授权的页面或查询脚本，数据方案中的写入步骤本回合禁止执行。
+{browser_guidance}
+{job.get("preparationAccessHint", "")}
+""", log_prefix=f"{run}-inventory", phase_label="已有测试数据核验", repair=False, repair_index=0)
+            verify_frozen_files()
+            check()
+            inventory = data_budget.inventory_results(root, inventory_output.name, scope["target_key"], budget_items)
+        except BaseException:
+            request.unlink(missing_ok=True)
+            error_packet_path.unlink(missing_ok=True)
+            raise
+        finally:
+            inventory_request.unlink(missing_ok=True)
+            inventory_output.unlink(missing_ok=True)
+    try:
+        budget = await data_budget.open_plan(store, job["id"], budget_plans, root, check, inventory)
+    except BaseException:
+        request.unlink(missing_ok=True)
+        error_packet_path.unlink(missing_ok=True)
+        raise
+    monitor = None
+    if budget:
+        bid, ledger, launcher = budget
+        instructions += f"""
+本轮创建预算已登记。所有业务新增和批量导入必须通过受控启动器 {launcher.name} 执行。
+命令为 python {launcher.name} --ledger {ledger.name} run --item '用例编号:数据键' --count 实际拟创建条数 --request-key 稳定且唯一的操作标识 -- 已审核脚本命令及参数。
+启动器向脚本提供 QA_DATA_WRITE_LIMIT、QA_DATA_WRITE_ITEM、QA_DATA_WRITE_OPERATION 和 QA_DATA_REQUEST_KEY。脚本必须读取并强制限制 QA_DATA_WRITE_LIMIT，批量接口或文件导入也必须限制实际行数。请求标识应包含批次和数据项，不得重用或通过换标识重试不确定请求。
+先查询并核对已有合格数据，只预留缺口。每次提交后独立按业务标识回查。核实后运行
+python {launcher.name} --ledger {ledger.name} reconcile --operation 操作ID --created 实际创建数 --verified 已回查数 --evidence 独立业务回查证据.json。
+证据包含 operation、created、verified、source、checked_at。
+请求失败或超时保留预留，先查明真实写入结果。禁止绕过启动器、修改预算账本或自行扩大数量。
+查找后补齐的数据项在创建前先登记真实查询结果，命令为
+python {launcher.name} --ledger {ledger.name} observe --item '用例编号:数据键' --required 需要数量 --found 已核验数量 --evidence 本批脱敏查询证据.json。
+证据包含 source、checked_at、found。查询失败不可填零，保留阻塞。批量创建以核验后的差额为上限。
+只读查询无需启动器。若无法通过受控方式限制实际写入量，停止该数据项并记录阻塞。
+"""
+        monitor = asyncio.create_task(data_budget.monitor(store, budget))
     try:
         await invoke(
             instructions,
@@ -773,6 +830,7 @@ select 只查找，absent 只查重。保留本轮标记，按实际记录 ID �
         while True:
             if aliases:
                 bind_shared_items(batch, scope, aliases)
+            data_budget.verify_created(batch, budget, cases)
             ready, blocked = test_data.readiness(batch, manifest, scope, verify_cases)
             if access is not None and candidates:
                 access["verifiedPhones"] = filter_unverified_phones(scope, candidates, ready, blocked)
@@ -821,6 +879,14 @@ select 只查找，absent 只查重。保留本轮标记，按实际记录 ID �
             for code, reason in blocked.items()
         ], ready
     finally:
+        if monitor:
+            monitor.cancel()
+            try:
+                await monitor
+            except asyncio.CancelledError:
+                pass
+        if budget:
+            data_budget.close(store, budget)
         request.unlink(missing_ok=True)
         error_packet_path.unlink(missing_ok=True)
 

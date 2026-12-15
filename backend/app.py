@@ -41,7 +41,7 @@ from .runner import Runner, import_history, restore_review_confirmations
 from .store import Store, now, public
 from . import chat_execution, chat_executor, issue_evidence, overall_report, regression, ticket_chat
 from . import accounts, casework, casefiles, changes, data_preparation, defects, defect_analysis, environment_accounts, execution_reports, preflight, providers, quality, requirement_qa, review_preflight, roles, skill_library, skill_reports, submitters, workspace_read
-from . import product_datasets, ticket_drafts, stage_usage
+from . import product_datasets, ticket_drafts, stage_usage, data_budget
 
 ROOT = Path(__file__).resolve().parents[1]
 Address = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
@@ -60,6 +60,17 @@ class ProviderModelQuery(BaseModel):
     modelId: int | None = Field(default=None, gt=0)
     apiKey: SecretStr | None = Field(default=None, max_length=1024)
     baseUrl: str = Field(default="", max_length=2000)
+
+
+class BudgetReconciliation(BaseModel):
+    created: int = Field(strict=True, ge=0, le=1000000)
+    verified: int = Field(strict=True, ge=0, le=1000000)
+    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+
+
+class BudgetDecision(BaseModel):
+    decision: Literal["approve", "defer"]
+    ceiling: int | None = Field(default=None, strict=True, ge=1, le=1000000)
 
 
 class PreparationBatch(BaseModel):
@@ -363,6 +374,7 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
             Path(directory or os.getenv("CHUANGLIAN_DATA_DIR", ROOT / ".runtime"))
         )
         app.state.defect_analysis = defect_analysis.AnalysisService()
+        await run_in_threadpool(data_budget.recover, store)
         runner = Runner(store)
         await run_in_threadpool(import_history, store)
         await run_in_threadpool(restore_review_confirmations, store)
@@ -673,7 +685,7 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
             return submitters.inbox(db, user["id"])
 
     @account_api.post("/submitter/notifications/{notice_id}/read", dependencies=[Depends(same_origin)])
-    def read_notification(notice_id: int, request: Request, kind: Literal["questions", "preflight", "data"] = "questions",
+    def read_notification(notice_id: int, request: Request, kind: Literal["questions", "preflight", "data", "budget"] = "questions",
                           user=Depends(require_inbox)):
         with quality.transaction(request.app.state.store, True) as db:
             if not submitters.mark_read(db, user["id"], notice_id, now(), kind):
@@ -696,6 +708,38 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         return {"queued": True}
+
+    @account_api.get("/tickets/{ticket_id}/data-budgets", dependencies=[Depends(ticket_member)])
+    def data_budget_list(ticket_id: int, request: Request):
+        with quality.transaction(request.app.state.store) as db:
+            if not db.execute("SELECT 1 FROM tickets WHERE id=?", (ticket_id,)).fetchone():
+                raise HTTPException(404, "提测单不存在")
+            return data_budget.listing(db, ticket_id)
+
+    @account_api.post("/tickets/{ticket_id}/data-budgets/{budget_id}/decision",
+                      dependencies=[Depends(same_origin)])
+    def data_budget_decision(ticket_id: int, budget_id: str, body: BudgetDecision, request: Request,
+                             user=Depends(ticket_member)):
+        try:
+            with quality.transaction(request.app.state.store, True) as db:
+                data_budget.decide(db, ticket_id, budget_id, user.get("username") or str(user["id"]),
+                                   body.decision, body.ceiling)
+            return {"saved": True}
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @account_api.post("/tickets/{ticket_id}/data-budgets/{budget_id}/operations/{operation_id}/reconcile",
+                      dependencies=[Depends(same_origin)])
+    def data_budget_reconcile(ticket_id: int, budget_id: str, operation_id: str, body: BudgetReconciliation,
+                              request: Request, user=Depends(ticket_member)):
+        try:
+            with quality.transaction(request.app.state.store, True) as db:
+                data_budget.manual_reconcile(db, ticket_id, budget_id, operation_id,
+                                             user.get("username") or str(user["id"]),
+                                             body.created, body.verified, body.note)
+            return {"saved": True}
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @account_api.put("/tickets/{ticket_id}/data-preparation", dependencies=[Depends(same_origin), Depends(ticket_member)])
     def save_preparation_batch(ticket_id: int, body: PreparationBatch, request: Request):

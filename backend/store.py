@@ -9,7 +9,7 @@ from uuid import uuid4
 from urllib.parse import urlsplit
 
 from . import accounts, case_activity, casework, catalog, changes, connections, environment_accounts, progress, providers, requirement_qa
-from . import data_preparation, dispatch, quality, defects, defect_analysis, retests, preflight, review_preflight, submitters, roles, execution_resume, ticket_chat, stage_audit
+from . import data_budget, data_preparation, dispatch, quality, defects, defect_analysis, retests, preflight, review_preflight, submitters, roles, execution_resume, ticket_chat, stage_audit
 from . import case_scripts, product_datasets
 from . import casefiles, chat_execution, regression, smoke_design, ticket_drafts
 from .casefiles import ticket_file
@@ -76,6 +76,7 @@ class Store:
             requirement_qa.setup(db)
             submitters.setup(db)
             data_preparation.setup(db)
+            data_budget.setup(db)
             roles.setup(db)
             ticket_chat.setup(db)
             chat_execution.setup(db)

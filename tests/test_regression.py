@@ -64,6 +64,20 @@ if "执行「测试数据准备」阶段" in prompt:
         if code==MISSING:
             data["bindings"].append(dict(case_id=code,key="course",environment_id=env,status="blocked",reason="需专用录播样本"))
             continue
+        # Simulate the controlled write and independent verification ledger.
+        import subprocess
+        launcher=next(Path.cwd().glob("qa-data-write-*.py"))
+        ledger=next(Path.cwd().glob("qa-data-budget-*.sqlite3"))
+        command=[sys.executable,str(launcher),"--ledger",str(ledger)]
+        script=Path("controlled-fixture.py")
+        script.write_text("import os" + chr(10) + "assert int(os.environ['QA_DATA_WRITE_LIMIT']) == 1" + chr(10))
+        run=subprocess.run(command+["run","--item",code+":course","--count","1","--request-key",batch.name+code,
+                                     "--","python",str(script)],capture_output=True,text=True,check=True)
+        operation=json.loads(run.stdout)["operation"]
+        evidence=Path("verified-"+code+".json")
+        evidence.write_text(json.dumps(dict(operation=operation,created=1,verified=1,source="fixture",checked_at="now")))
+        subprocess.run(command+["reconcile","--operation",operation,"--created","1","--verified","1",
+                                "--evidence",str(evidence)],check=True)
         ident=batch.name+"-"+str(env)+"-"+code
         details=dict(case_id=code,key="course",environment_id=env,record_id=ident,business_key=ident,
                      observed={"授课形式":"录播","发布状态":"未发布"})

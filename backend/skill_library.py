@@ -14,6 +14,16 @@ import yaml
 
 
 BUILTIN = Path(__file__).with_name("assets") / "a-e2e-test-workflow.zip"
+PLAYWRIGHT_BUNDLE = BUILTIN.with_name("a-e2e-test-workflow-playwright.zip")
+# Only migrate unmodified platform distributions. Preserve independently edited uploads.
+PLAYWRIGHT_RELEASE_DIGESTS = {
+    "65dcabbb1361e2ec6f65e3765a756cdb7badc3ee027836096846da6606fef49a",
+    "3cc7592554467ee1cffbeab77703ec1ad685a75b2a71566a727ea1badcb54d71",
+    "ba9562c0f4ba1fc77239bd7fc7d91c0f571bd95a566ff65920092f9d4f3b0c86",
+    "5f5ac222453a5aad01bd74ad5cbf77c3b73f82520e0a531128419c1a81779c7f",
+    "d70310b559a2db7e618f233005bd48aad65d5e1c54e1c4a673bc90e7fb1d0be3",
+    "feba1f109c69b3e06e3a7f6c382b0ba60dd85487f26571274d8b924d8e02e53f",
+}
 UPLOAD_LIMIT = 12 * 1024 * 1024
 EXPANDED_LIMIT = 32 * 1024 * 1024
 MAX_FILES = 1024
@@ -230,6 +240,10 @@ def setup(db):
         row = save(db, package)
         db.execute("UPDATE workflow_skills SET builtin=(id=?) WHERE builtin=1 OR id=?", (row["id"], row["id"]))
     db.execute("UPDATE workflow_skill_state SET source_digest=? WHERE source_digest<>?", (package[2], package[2]))
+    playwright = db.execute("SELECT digest FROM workflow_skills WHERE name=?",
+                            ("a-e2e-test-workflow-playwright",)).fetchone()
+    if playwright and playwright["digest"] in PLAYWRIGHT_RELEASE_DIGESTS:
+        save(db, prepare(PLAYWRIGHT_BUNDLE.name, PLAYWRIGHT_BUNDLE.read_bytes()))
 
 
 def listing(db):

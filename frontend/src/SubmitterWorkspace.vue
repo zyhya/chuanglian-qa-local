@@ -20,8 +20,8 @@ const returnLink = computed(() => listAllowed.value ? "#team/my-tickets" : "#tea
 const displayName = computed(() => props.user.displayName || props.user.username);
 const emit = defineEmits<{ unread: [count: number] }>();
 type Notice = { id: number; ticketId: number; pending: number; created: number; readAt: number | null; title: string;
-  kind: "questions" | "preflight" | "data"; state: "manual" | "failed" | "resolved" | null };
-const noticeActions = {questions: "查看需求答疑", preflight: "查看执行前检查", data: "查看测试数据准备"};
+  kind: "questions" | "preflight" | "data" | "budget"; state: "manual" | "failed" | "resolved" | "pending" | "approved" | "deferred" | "finished" | null };
+const noticeActions = {questions: "查看需求答疑", preflight: "查看执行前检查", data: "查看测试数据准备", budget: "查看创建计划"};
 const notifications = ref<Notice[]>([]);
 const tickets = ref<TicketRow[]>([]);
 const drafts = ref<DraftRow[]>([]);
@@ -221,6 +221,7 @@ async function openNotice(notice: Notice) {
   location.hash = "#team/notifications/" + notice.ticketId + (notice.kind === "questions" ? "/questions" : "/details");
 }
 function noticeLabel(notice: Notice) {
+  if (notice.kind === "budget") return notice.state === "pending" ? "数据创建计划等待确认" : "数据创建计划状态已更新";
   if (notice.kind === "data") return notice.pending ? `测试数据准备 · ${notice.pending} 条待补充` : "待补充的测试数据已就绪";
   if (notice.kind === "preflight") {
     if (notice.state === "resolved") return "执行前检查已处理";

@@ -29,6 +29,7 @@ import TicketChat from "./TicketChat.vue";
 import TicketStatusBadge from "./TicketStatusBadge.vue";
 import ReviewPreflightPanel from "./ReviewPreflightPanel.vue";
 import DataPreparationPanel from "./DataPreparationPanel.vue";
+import DataBudgetPanel from "./DataBudgetPanel.vue";
 import {
   formatId,
   qaProgress,
@@ -134,6 +135,8 @@ function href(k: TicketSection) {
       <div :key="section" class="ticket-stack dossier-content">
         <ReviewPreflightPanel v-if="space === 'team' && ticket.reviewPreflight" :ticket-id="ticket.id"
           :check="ticket.reviewPreflight" :personal="!!personal" @refresh="$emit('refreshTicket')" />
+        <DataBudgetPanel v-if="(section === 'details' || section === 'cases' || personal?.fromInbox) && (space !== 'demo' || !!ticket.dataPreparation)"
+          :ticket-id="ticket.id" :demo="space === 'demo'" :read-only="personal?.questionsOnly" />
         <DataPreparationPanel v-if="ticket.dataPreparation && (section === 'details' || section === 'cases' || personal?.fromInbox)"
           :ticket-id="ticket.id" :scope="ticket.preparationScope" :suite="ticket.resultSuite" :counts="ticket.result?.counts" :summary="ticket.dataPreparation" :demo-rows="ticket.demoDataPreparation" />
         <IssueTracking v-if="section === 'defects'" :personal="!!personal" :read-only="personal?.questionsOnly"
