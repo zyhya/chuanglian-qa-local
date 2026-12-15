@@ -245,3 +245,52 @@ npm --prefix frontend run build
 产品化设计自动带入同产品其他提测的全部已有用例作为历史输入（不混入其他产品），生成 `artifacts/impact_analysis.json` 与 `.md`，详情支持查看和下载。每条变更按有序节点对应终端、用例、业务终点和同记录回查；逐条评审历史用例并落实关联回归，另列兼容代表和明确排除理由。缺失分析或映射校验失败不能通过正式用例评审，旧提测历史结果不因此改写。
 
 `backend/impact.py` 的 validate 与 skill `framework/impact.py` 同源；新增规则需两侧同步。代码测试不代表客户业务已跑完。
+
+## 产品接口数据准备
+
+在「项目管理 → 产品 → 测试数据」中提供接口文档并维护接口能力。团队工作区执行真实的已审核能力，示例工作区使用浏览器本地模拟数据。
+
+- 支持上传 5 MB 以内的 OpenAPI / Swagger JSON、YAML、HAR、Markdown、TXT、PDF。JSON/YAML 提取路径、方法及参数名称，其他文档供人工查阅。文档链接仅登记供打开，平台不会主动抓取内网地址。
+- 可下载「Playwright 请求采集脚本」，在已授权的测试环境中手动操作并上传输出的 HAR 候选文件。脚本只采集指定来源的请求方法和路径，上传前仍需核对路径是否含敏感信息。采集机需安装 Python、Playwright 和 Chromium。
+- 超级管理员创建能力草稿，配置环境、查询、创建、字段映射和数量上限，核对后审核启用。编辑会产生新版本并撤销当前启用状态。查询可试运行，写入仅在正式准备或管理员明确确认单条更新、清理时执行。
+- 在「测试环境接口凭据」维护 Bearer Token 或 Basic 凭据。凭据加密保存并绑定环境入口。入口变更需要重新配置并审核。接口调用使用环境入口的协议和主机，路径通过能力配置填写，禁止跨来源跳转。
+- 在用例的数据方案填写接口能力标识及非敏感参数。平台精确匹配产品和环境。查询完整结果，按字段条件筛选，创建缺口后独立回查，沿用提测单预算。指定的能力不可用时该用例阻塞。未指定且无法匹配的数据项沿用原有准备流程。
+- 创建结果不确定时保留能力操作锁，先核对业务数据和提测预算，再由超级管理员记录核实说明并释放。单条更新和清理只允许处理查询确认且含「自动化测试」标记的记录。清理结果不明确时先人工核实。
+
+### 能力配置示例
+
+下例为示意，路径、字段与分页规则需按真实接口文档调整。查询必须提供准确的总数路径，或由审核人确认该接口返回完整结果。当前查询最多接收 1000 条，创建按单条请求执行。
+
+```json
+{
+  "key": "crm-leads",
+  "name": "线索准备",
+  "environmentId": 1,
+  "basePath": "/api",
+  "query": {
+    "method": "GET",
+    "path": "/leads",
+    "query": {"status": "${status}"},
+    "resultPointer": "/data/items",
+    "totalPointer": "/data/total"
+  },
+  "create": {
+    "method": "POST",
+    "path": "/leads",
+    "body": {"name": "${marker}", "status": "${status}"},
+    "resultPointer": "/data"
+  },
+  "idPointer": "/id",
+  "createIdPointer": "/id",
+  "fields": {"名称": "/name", "状态": "/status"},
+  "match": {"状态": "${status}"},
+  "maxCreate": 2,
+  "idempotencyHeader": "Idempotency-Key"
+}
+```
+
+参数模板支持 `run_id`、`case_id`、`data_key`、`index`、`marker` 和用例中的 `api_params`。完整占位符保留 JSON 值类型。可选的更新、清理接口须包含 `${record_id}`。接口不支持幂等键时留空，超时后仍须先回查。
+
+### 已审核 Python 适配脚本
+
+复杂协议可在执行机的 `CHUANGLIAN_APPROVED_SCRIPT_DIR` 目录放置经审核的 Python 文件，并在能力中填写相对路径 `scriptPath`。平台保存文件摘要，执行前再次校验。脚本通过标准输入接收 JSON，包含 `action`、`method`、`url`、`query`、`body`、`auth`、`limit`、`idempotencyKey`。标准输出返回与配置中响应路径匹配的 JSON。错误通过非零退出码表示。脚本须遵守单次创建一条的限制，禁止记录凭据。脚本以平台进程权限运行，管理员须审查其代码及网络访问。超时或输出不明确时需要回查。

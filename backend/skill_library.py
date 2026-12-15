@@ -17,6 +17,7 @@ BUILTIN = Path(__file__).with_name("assets") / "a-e2e-test-workflow.zip"
 PLAYWRIGHT_BUNDLE = BUILTIN.with_name("a-e2e-test-workflow-playwright.zip")
 # Only migrate unmodified platform distributions. Preserve independently edited uploads.
 PLAYWRIGHT_RELEASE_DIGESTS = {
+    "be2d8a59311b415556937855d0dcc20cec2b9bcd759086947a837b190960138f",
     "65dcabbb1361e2ec6f65e3765a756cdb7badc3ee027836096846da6606fef49a",
     "3cc7592554467ee1cffbeab77703ec1ad685a75b2a71566a727ea1badcb54d71",
     "ba9562c0f4ba1fc77239bd7fc7d91c0f571bd95a566ff65920092f9d4f3b0c86",

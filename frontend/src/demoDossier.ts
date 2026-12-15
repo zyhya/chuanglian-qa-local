@@ -300,10 +300,18 @@ function demoData(t: Ticket, definition: Case["definition"], run: string, outcom
   if (!plan?.length || !["已通过", "未通过"].includes(outcome.status)) return outcome;
   const environments = t.testEnvironments ?? [];
   const data_bindings = [];
+  let capabilities: { key: string; state: string; config: { environmentId: number } }[] = [];
+  try {
+    if (t.productId) capabilities = JSON.parse(localStorage.getItem("chuanglian.qa.demo.api-data." + t.productId) || "{}").capabilities || [];
+  } catch { /* Missing example configuration is treated as unavailable. */ }
   for (const item of plan) {
     const selected = item.terminals?.length ? environments.filter(e => item.terminals!.includes(e.terminal ?? "")) : environments.slice(0, 1);
     if (!selected.length || item.terminals?.some(terminal => !selected.some(e => e.terminal === terminal))) {
       return {case_id: outcome.case_id, status: "阻塞", reason: `测试数据 ${item.key} 缺少所需的示例终端环境`};
+    }
+    if (item.api_capability && !selected.every(env => capabilities.some(c =>
+      c.key === item.api_capability && c.state === "approved" && c.config.environmentId === env.id))) {
+      return {case_id: outcome.case_id, status: "阻塞", reason: "示例接口能力未审核或与当前环境不匹配"};
     }
     const key = `DEMO-${t.id}-${run}-${outcome.case_id}-${item.key}`;
     for (const env of selected) data_bindings.push({key: item.key, environment_id: env.id,

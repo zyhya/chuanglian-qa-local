@@ -24,6 +24,21 @@ function setDataset(item: DataRequirement, event: Event) {
   }
 }
 
+function setApiParams(item: DataRequirement, event: Event) {
+  const field = event.target as HTMLTextAreaElement;
+  try {
+    const value = field.value.trim() ? JSON.parse(field.value) : undefined;
+    if (value !== undefined && (!value || Array.isArray(value) || typeof value !== "object" ||
+      Object.values(value).some(v => v !== null && !["string", "number", "boolean"].includes(typeof v))))
+      throw Error();
+    item.api_params = value;
+    field.setCustomValidity("");
+  } catch {
+    field.setCustomValidity("请填写仅含简单字段的 JSON 对象");
+    field.reportValidity();
+  }
+}
+
 function setExpectedCount(item: DataRequirement, event: Event) {
   const field = event.target as HTMLInputElement;
   item.expected_count = field.value ? field.valueAsNumber : undefined;
@@ -51,6 +66,19 @@ function setExpectedCount(item: DataRequirement, event: Event) {
       </label>
       <label class="field">定位方法<textarea v-model.trim="item.locate" :readonly="readonly" required maxlength="1000" /></label>
       <label class="field">核对字段<input :value="item.check_fields.join('、')" :readonly="readonly" required placeholder="例如 课程名称、授课形式、发布状态" @change="setFields(item, $event)" /></label>
+      <label v-if="item.mode !== 'absent'" class="field">接口能力标识
+        <input v-model.trim="item.api_capability" :readonly="readonly" maxlength="64"
+          placeholder="选填，填写产品已审核能力标识" />
+        <small>按产品和测试环境精确匹配；指定后未找到会标记阻塞。</small>
+      </label>
+      <label v-if="item.api_capability" class="field">接口参数 JSON
+        <textarea :value="item.api_params ? JSON.stringify(item.api_params, null, 2) : ''" :readonly="readonly"
+          placeholder='例如 {"status":"已分配"}，不要填写凭据' @change="setApiParams(item, $event)" />
+      </label>
+      <label v-if="item.mode === 'create' || item.mode === 'select_or_create'" class="field">本项最多创建
+        <input type="number" min="1" max="1000000" :readonly="readonly" :value="item.max_create"
+          @change="item.max_create = ($event.target as HTMLInputElement).value ? ($event.target as HTMLInputElement).valueAsNumber : undefined" />
+      </label>
       <label class="field">清理或恢复<textarea v-model.trim="item.cleanup" :readonly="readonly" required maxlength="1000" /></label>
       <div v-if="item.mode === 'select' || item.mode === 'select_or_create'" class="form-grid">
         <label class="field">数据集标识

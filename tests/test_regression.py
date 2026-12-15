@@ -67,7 +67,7 @@ if "执行「测试数据准备」阶段" in prompt:
         # Simulate the controlled write and independent verification ledger.
         import subprocess
         launcher=next(Path.cwd().glob("qa-data-write-*.py"))
-        ledger=next(Path.cwd().glob("qa-data-budget-*.sqlite3"))
+        ledger=Path.cwd()/launcher.name.replace("qa-data-write-", "qa-data-budget-").replace(".py", ".sqlite3")
         command=[sys.executable,str(launcher),"--ledger",str(ledger)]
         script=Path("controlled-fixture.py")
         script.write_text("import os" + chr(10) + "assert int(os.environ['QA_DATA_WRITE_LIMIT']) == 1" + chr(10))

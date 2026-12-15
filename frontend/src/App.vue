@@ -1515,7 +1515,7 @@ async function logout() {
         <ProductDatasets
           v-else-if="datasetsPage && currentProduct && (demo || catalogReady) && !teamUnavailable"
           :key="space+'-'+currentProduct.id" :space="space" :product="currentProduct"
-          :environments="catalog.environments.filter(env => env.productId === currentProduct?.id)"
+          :environments="catalog.environments.filter(env => env.productId === currentProduct?.id)" :admin="demo || user?.role === 'superadmin'"
         />
         <ProductVersions
           v-else-if="versionsPage && currentProduct && (demo || catalogReady) && !teamUnavailable"

@@ -5,6 +5,7 @@ import { api } from "./api";
 import type { Entry } from "./catalog";
 import type { Space } from "./tickets";
 import Modal from "./Modal.vue";
+import ApiDataLibrary from "./ApiDataLibrary.vue";
 
 type Dataset = {
   id: number;
@@ -18,7 +19,7 @@ type Dataset = {
   currentEnvironment: boolean;
 };
 
-const p = defineProps<{ product: Entry; environments: Entry[]; space: Space }>();
+const p = defineProps<{ product: Entry; environments: Entry[]; space: Space; admin: boolean }>();
 const rows = ref<Dataset[]>([]);
 const form = ref<Dataset>();
 const busy = ref(false);
@@ -105,6 +106,7 @@ onMounted(load);
     </div>
     <p v-else class="muted">{{ busy ? "正在加载…" : environments.length ? "暂无数据集。登记已有测试样本的定位条件后，可供提测用例引用。" : "请先配置产品测试环境。" }}</p>
   </section>
+  <ApiDataLibrary :product="p.product" :environments="p.environments" :space="p.space" :admin="p.admin" />
   <Modal v-if="form" :title="form.id ? '编辑数据集' : '新增数据集'" @close="!busy && (form = undefined)">
     <form @submit.prevent="save">
       <div class="modal-body form-body">

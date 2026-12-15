@@ -67,6 +67,8 @@ class Store:
             stage_audit.setup(db)
             catalog.initialize(db)
             product_datasets.setup(db)
+            from . import api_data_library
+            api_data_library.setup(db)
             dispatch.setup(db)
             regression.setup(db)
             connections.setup(db)

@@ -41,7 +41,7 @@ from .runner import Runner, import_history, restore_review_confirmations
 from .store import Store, now, public
 from . import chat_execution, chat_executor, issue_evidence, overall_report, regression, ticket_chat
 from . import accounts, casework, casefiles, changes, data_preparation, defects, defect_analysis, environment_accounts, execution_reports, preflight, providers, quality, requirement_qa, review_preflight, roles, skill_library, skill_reports, submitters, workspace_read
-from . import product_datasets, ticket_drafts, stage_usage, data_budget
+from . import product_datasets, ticket_drafts, stage_usage, data_budget, api_data_library
 
 ROOT = Path(__file__).resolve().parents[1]
 Address = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
@@ -54,6 +54,33 @@ class NewVersion(BaseModel):
 
 class EditVersion(NewVersion):
     previous: VersionName
+
+
+class LibraryLink(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    reference: str = Field(min_length=1, max_length=2000)
+
+class LibraryApproval(BaseModel):
+    revision: int = Field(ge=0)
+
+class LibraryAuth(BaseModel):
+    environmentId: int = Field(gt=0)
+    mode: Literal["none", "bearer", "basic"]
+    value: SecretStr = SecretStr("")
+
+class LibraryQuery(BaseModel):
+    params: dict = Field(default_factory=dict)
+
+
+class LibraryAction(BaseModel):
+    recordId: str = Field(min_length=1, max_length=250)
+    params: dict = Field(default_factory=dict)
+    confirm: Literal[True]
+
+
+class LibraryResolution(BaseModel):
+    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+    confirm: Literal[True]
 
 
 class ProviderModelQuery(BaseModel):
@@ -956,6 +983,130 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
     @api.put("/products/{product_id}/datasets/{dataset_id}", dependencies=[Depends(same_origin)])
     def edit_product_dataset(product_id: int, dataset_id: int, body: product_datasets.DatasetInput, request: Request):
         return save_product_dataset(request, product_id, body, dataset_id)
+
+    def api_library_admin(user=Depends(require_user)):
+        if user["role"] != "superadmin":
+            raise HTTPException(403, "接口授权、审核和试运行仅限超级管理员")
+        return user
+
+    def library_action(request, action, *args):
+        try:
+            with quality.transaction(request.app.state.store, True) as db:
+                return action(db, *args)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @api.get("/products/{product_id}/api-data")
+    def get_api_data(product_id: int, request: Request):
+        def read(db):
+            return {"documents": api_data_library.documents(db, product_id),
+                    "capabilities": api_data_library.capabilities(db, product_id),
+                    "auth": api_data_library.auth_status(db, product_id), "locks": api_data_library.locks(db, product_id)}
+        return library_action(request, read)
+
+    @api.post("/products/{product_id}/api-data/documents/link", dependencies=[Depends(same_origin)])
+    def add_api_link(product_id: int, body: LibraryLink, request: Request, user=Depends(require_user)):
+        return library_action(request, api_data_library.add_document, request.app.state.store.vault,
+                              product_id, body.name, body.reference, b"", user["username"])
+
+    @api.post("/products/{product_id}/api-data/documents", dependencies=[Depends(same_origin)])
+    async def upload_api_document(product_id: int, request: Request, user=Depends(require_user)):
+        async def bounded():
+            size = 0
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > 5 * 1024 * 1024 + 65536:
+                    raise MultiPartException("接口文档不能超过 5 MB")
+                yield chunk
+        try:
+            form = await MultiPartParser(request.headers, bounded(), max_files=1, max_fields=0).parse()
+            try:
+                file = form.get("file")
+                if not isinstance(file, UploadFile) or not file.filename:
+                    raise ValueError("请选择接口文档")
+                data = await file.read(5 * 1024 * 1024 + 1)
+                return await run_in_threadpool(library_action, request, api_data_library.add_document,
+                    request.app.state.store.vault, product_id, file.filename, "", data, user["username"])
+            finally:
+                await form.close()
+        except (ValueError, MultiPartException) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @api.post("/products/{product_id}/api-data/capabilities", dependencies=[Depends(same_origin)])
+    def add_api_capability(product_id: int, body: api_data_library.CapabilityInput, request: Request,
+                           user=Depends(api_library_admin)):
+        return library_action(request, api_data_library.save, product_id, body, user["username"])
+
+    @api.put("/products/{product_id}/api-data/capabilities/{cid}", dependencies=[Depends(same_origin)])
+    def edit_api_capability(product_id: int, cid: int, body: api_data_library.CapabilityInput, request: Request,
+                            user=Depends(api_library_admin)):
+        return library_action(request, api_data_library.save, product_id, body, user["username"], cid)
+
+    @api.post("/products/{product_id}/api-data/capabilities/{cid}/approve", dependencies=[Depends(same_origin)])
+    def approve_api_capability(product_id: int, cid: int, body: LibraryApproval, request: Request,
+                               user=Depends(api_library_admin)):
+        return library_action(request, api_data_library.approve, product_id, cid, body.revision, user["username"])
+
+    @api.get("/products/{product_id}/api-data/capabilities/{cid}/versions")
+    def api_capability_versions(product_id: int, cid: int, request: Request):
+        return library_action(request, api_data_library.versions, product_id, cid)
+
+    @api.put("/products/{product_id}/api-data/auth", dependencies=[Depends(same_origin)])
+    def save_api_auth(product_id: int, body: LibraryAuth, request: Request, user=Depends(api_library_admin)):
+        library_action(request, api_data_library.auth_save, request.app.state.store.vault, product_id,
+                       body.environmentId, body.mode, body.value.get_secret_value())
+        return {"saved": True}
+
+    @api.post("/products/{product_id}/api-data/capabilities/{cid}/query", dependencies=[Depends(same_origin)])
+    async def query_api_capability(product_id: int, cid: int, body: LibraryQuery, request: Request,
+                                   user=Depends(api_library_admin)):
+        try:
+            return await run_in_threadpool(api_data_library.test_query, request.app.state.store, product_id, cid, body.params)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+    @api.post("/products/{product_id}/api-data/locks/{lock_id}/resolve", dependencies=[Depends(same_origin)])
+    def resolve_api_lock(product_id: int, lock_id: int, body: LibraryResolution, request: Request,
+                         user=Depends(api_library_admin)):
+        library_action(request, api_data_library.resolve_lock, product_id, lock_id, user["username"], body.note)
+        return {"saved": True}
+
+    @api.get("/products/{product_id}/api-data/recorder")
+    def download_api_recorder(product_id: int, request: Request):
+        library_action(request, api_data_library.product_exists, product_id)
+        return FileResponse(ROOT / "backend/assets/qa_capture_api.py", media_type="text/x-python",
+                            filename="qa_capture_api.py")
+
+    @api.get("/products/{product_id}/api-data/documents/{doc_id}/file")
+    def download_api_document(product_id: int, doc_id: int, request: Request):
+        name, content = library_action(request, api_data_library.document_content,
+                                       request.app.state.store.vault, product_id, doc_id)
+        return Response(content, media_type="application/octet-stream",
+                        headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(name, safe=""),
+                                 "X-Content-Type-Options": "nosniff"})
+
+    @api.post("/products/{product_id}/api-data/capabilities/{cid}/actions/{aid}/resolve", dependencies=[Depends(same_origin)])
+    def resolve_api_action(product_id: int, cid: int, aid: int, body: LibraryResolution, request: Request,
+                           user=Depends(api_library_admin)):
+        library_action(request, api_data_library.resolve_action, product_id, cid, aid, user["username"], body.note)
+        return {"saved": True}
+
+    @api.get("/products/{product_id}/api-data/capabilities/{cid}/actions")
+    def api_action_history(product_id: int, cid: int, request: Request):
+        return library_action(request, api_data_library.action_history, product_id, cid)
+
+    @api.post("/products/{product_id}/api-data/capabilities/{cid}/actions/{action}", dependencies=[Depends(same_origin)])
+    async def api_capability_action(product_id: int, cid: int, action: str, body: LibraryAction, request: Request,
+                                    user=Depends(api_library_admin)):
+        try:
+            return await run_in_threadpool(api_data_library.mutate, request.app.state.store, product_id, cid,
+                                           action, body.params, body.recordId, user["username"])
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @api.get("/products/{product_id}/versions")
     def get_product_versions(

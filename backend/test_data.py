@@ -28,6 +28,7 @@ BLOCK_REASON = """逐条写给需要补资料的同事看。阻塞的 reason 用
 DESIGN = """每个新写或修订的用例在 JSON 填写「测试数据方案」数组。无业务数据依赖时写 []。
 每个数据项包含 key（用例内唯一的字母开头标识）、mode（create 本轮专用、select 按条件查找、select_or_create 优先查找、absent 验证尚不存在）、condition（目标初始条件）、prepare（授权入口及准备步骤）、locate（稳定定位条件和排序）、check_fields（初始状态字段数组）、cleanup（结束后清理或恢复方法）。select_or_create 须另写 fallback_create，明确可创建专用记录的授权角色、真实入口、输入和步骤。跨端时填写 terminals 数组（例如 ["admin","student"]），未写时使用本轮第一个环境。
 同一套只读数据可在各用例的 select 数据项中填写相同 dataset（如 crm-export-boundary）及 share_read_only=true。确认这些用例全程不改变或清理共享样本，并写明一致的角色、筛选条件和核验方法。创建或查找后创建可填写 max_create 限制本项最大新增数。批量数据可填 expected_count（精确条数），并在 check_fields 中包含「结果总数」。同一数据集的不同筛选范围分别核验。
+可选 api_capability 填写产品已审核的数据接口能力标识，api_params 填写无凭据的简单参数。平台按当前产品和环境精确匹配，缺少匹配时沿用原准备流程。
 用例正文与数据选择遵循当前绑定的 Skill。内部数据键只在结构化方案及执行登记中使用。"""
 
 EXECUTION = """开始每条业务操作前读取根目录 qa-test-data.json 的目标环境和已评审数据方案。平台提供就绪用例清单时，只执行列出的编号，使用已回查并冻结的绑定。临执行时复核容易变化的初始条件。按当前环境准备，使用批次和用例号标记本轮专用数据。查找或写入后按本轮实际业务 ID 独立回查字段。创建请求超时先查同一测试标记再决定是否重试。select_or_create 仅在没有合格样本且能满足已评审 fallback_create 的权限、入口和范围时创建专用数据。
@@ -90,6 +91,12 @@ def plan(value):
             or type(item["max_create"]) is not int or not 1 <= item["max_create"] <= 1000000
         ):
             raise ValueError(f"数据 {key} 的创建上限须为 1 至 1000000 的整数")
+        if "api_capability" in item and (not isinstance(item["api_capability"], str) or not KEY.fullmatch(item["api_capability"])):
+            raise ValueError(f"数据 {key} 的接口能力标识无效")
+        if "api_params" in item and (not isinstance(item["api_params"], dict) or len(item["api_params"]) > 30
+                or any(not isinstance(k, str) or not KEY.fullmatch(k) or not isinstance(v, (str, int, bool, type(None)))
+                       for k, v in item["api_params"].items())):
+            raise ValueError(f"数据 {key} 的接口参数须为不含凭据的简单字段")
         seen.add(key)
     return value
 

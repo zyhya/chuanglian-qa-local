@@ -9,7 +9,7 @@ from pathlib import Path
 from shutil import copyfile
 from urllib.parse import urlsplit
 
-from . import data_budget, casefiles, product_datasets, quality, submitters, test_data
+from . import api_data_library, data_budget, casefiles, product_datasets, quality, submitters, test_data
 from .requirement_qa import ExecutionBlocked
 
 
@@ -642,7 +642,22 @@ async def prepare(root, job, lease, store, scope, batch, manifest, definitions, 
     all_cases = cases
     with quality.transaction(store) as db:
         sources = reusable_preparation(db, store.directory, job, scope, definitions)
-    cases = {code: title for code, title in all_cases.items() if code not in sources}
+    with quality.transaction(store) as db:
+        api_selected = api_data_library.select_capabilities(
+            db, job, scope, {code: scope["plans"][code] for code in all_cases if code not in sources})
+    explicit_missing = {code for code in all_cases if code not in sources and code not in api_selected
+                        and any(i.get("api_capability") for i in scope["plans"][code])}
+    if api_selected or explicit_missing:
+        publish(store, job, lease, {code: all_cases[code] for code in set(api_selected) | explicit_missing})
+    api_bindings = await api_data_library.prepare_selected(
+        store, job, scope, api_selected, root, batch, manifest, check) if api_selected else []
+    for code in explicit_missing:
+        for item in scope["plans"][code]:
+            for eid in test_data.targets(item, scope["environments"]):
+                api_bindings.append(dict(case_id=code, key=item["key"], environment_id=eid, status="blocked",
+                    reason="指定的接口能力未审核、环境不匹配或同条用例的其他数据项缺少能力，请核对配置。"))
+    cases = {code: title for code, title in all_cases.items()
+             if code not in sources and code not in api_selected and code not in explicit_missing}
     defer_missing = bool(sources and cases and deferred is not None)
     if cases and not defer_missing:
         publish(store, job, lease, cases)
@@ -653,7 +668,11 @@ async def prepare(root, job, lease, store, scope, batch, manifest, definitions, 
     saved = [r for r in saved if isinstance(r, dict) and r.get("case_id") not in all_cases]
     legacy = data.get("legacy_plans") if same_batch else None
     reused = copy_preparation(batch, sources)
-    test_data.write_json(batch / test_data.REGISTER, test_data.register(project, run, scope, saved + reused, legacy))
+    test_data.write_json(batch / test_data.REGISTER, test_data.register(project, run, scope, saved + reused + api_bindings, legacy))
+    api_codes = set(api_selected) | explicit_missing
+    api_ready, api_blocked = test_data.readiness(batch, manifest, scope, api_codes) if api_codes else ({}, {})
+    if api_codes:
+        publish(store, job, lease, {code: all_cases[code] for code in api_codes}, api_ready, api_blocked)
     if sources:
         ready, blocked = test_data.readiness(batch, manifest, scope, sources)
         publish(store, job, lease, {code: all_cases[code] for code in sources}, ready, blocked)
@@ -666,10 +685,13 @@ async def prepare(root, job, lease, store, scope, batch, manifest, definitions, 
                 {"case_id": code, "status": "阻塞", "data_blocked": True,
                  "reason": "本条需准备或更新数据，将在后续批次接续。"}
                 for code in cases
-            ], ready
-        if not cases:
-            check()
-            return [], ready
+            ] + [{"case_id": code, "status": "阻塞", "reason": reason, "data_blocked": True}
+                 for code, reason in api_blocked.items()], ready | api_ready
+    if not cases:
+        check()
+        ready, blocked = test_data.readiness(batch, manifest, scope, all_cases)
+        return [{"case_id": code, "status": "阻塞", "reason": reason, "data_blocked": True}
+                for code, reason in blocked.items()], ready
     result_file = batch / "execution_result.json"
     original = casefiles.read_doc(root, result_file) if result_file.exists() else None
     relative = batch.relative_to(root).as_posix()
@@ -736,7 +758,7 @@ select 只查找，absent 只查重。保留本轮标记，按实际记录 ID �
 {test_data.EXECUTION}
 """
     attempts = 0
-    frozen_bindings = {}
+    frozen_bindings = binding_snapshot(batch, api_ready | (ready if sources else {}))
     limit = max(0, int(max_repairs))
 
     def verify_frozen_files():
