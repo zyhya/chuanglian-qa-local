@@ -173,7 +173,75 @@ def test_shared_preparation_keeps_case_specific_notes_and_mutable_data_separate(
         "C4": [base | {"share_read_only": False}],
         "C5": [base | {"prepare": "以另一角色查询"}],
     }
-    assert data_preparation.shared_preparation_cases(plans, plans, {"C3": "指定隔离校区"}) == {"C2": "C1"}
+    assert data_preparation.shared_item_aliases(plans, plans, {"C3": "指定隔离校区"}) == {
+        ("C2", "leads"): ("C1", "leads")
+    }
+
+
+def test_shared_items_merge_partial_plans_and_preserve_distinct_conditions():
+    base = dataset_requirement(10)
+    plans = {
+        "C1": [base, base | {"key": "other", "condition": "另一筛选"}],
+        "C2": [base | {"key": "sample"}, base | {"key": "write", "mode": "create", "share_read_only": False}],
+        "C3": [base | {"key": "sample", "expected_count": 11}],
+        "C4": [base | {"key": "sample", "prepare": "另一角色查询"}],
+    }
+    assert data_preparation.shared_item_aliases(plans, plans, {}) == {
+        ("C2", "sample"): ("C1", "leads")
+    }
+
+
+def test_shared_item_evidence_remaps_local_keys_and_requires_verified_source(tmp_path):
+    base = dataset_requirement(10)
+    scope = {"target_key": "target-1", "environments": [{"id": 1, "terminal": "web"}],
+             "plans": {"C1": [base], "C2": [base | {"key": "sample"}]}}
+    binding = {"case_id": "C1", "key": "leads", "environment_id": 1, "status": "ready",
+               "method": "located", "record_id": "r1", "business_key": "b1",
+               "observed": {"结果总数": 10}, "evidence": ["proof.json"]}
+    proof = binding | {"target_key": "target-1", "source": "线索列表", "checked_at": "2026-12-15T10:00:00+08:00"}
+    test_data.write_json(tmp_path / "proof.json", proof)
+    test_data.write_json(tmp_path / test_data.REGISTER, {"bindings": [binding]})
+    aliases = data_preparation.shared_item_aliases(scope["plans"], scope["plans"], {})
+    data_preparation.bind_shared_items(tmp_path, scope, aliases)
+    rows = test_data.read_json(tmp_path, test_data.REGISTER)["bindings"]
+    assert rows[1]["key"] == "sample" and rows[1]["record_id"] == "r1"
+    assert test_data.evidence_verifier(tmp_path, scope)(rows[1])
+    (tmp_path / "proof.json").unlink()
+    data_preparation.bind_shared_items(tmp_path, scope, aliases)
+    assert len(test_data.read_json(tmp_path, test_data.REGISTER)["bindings"]) == 1
+
+
+@pytest.mark.anyio
+async def test_partial_shared_plan_requests_only_missing_items(tmp_path, monkeypatch):
+    real_readiness = test_data.readiness
+    base = dataset_requirement(10)
+    plans = {"C1": [base], "C2": [base | {"key": "sample"}, base | {
+        "key": "other", "condition": "另一筛选", "expected_count": 11
+    }]}
+    definitions = [{"用例编号": code, "用例标题": code} for code in plans]
+    harness = PreparationHarness(tmp_path, monkeypatch, [], definitions=definitions)
+    monkeypatch.setattr(test_data, "readiness", real_readiness)
+    harness.scope["plans"] = plans
+    test_data.write_json(tmp_path / test_data.CONTEXT, harness.scope)
+
+    async def prepare_data(*args, **kwargs):
+        request = test_data.read_json(tmp_path, "qa-data-preparation.json")
+        assert [p["key"] for p in request["plans"]["C2"]] == ["other"]
+        bindings = []
+        for code, key, count in (("C1", "leads", 10), ("C2", "other", 11)):
+            binding = {"case_id": code, "key": key, "environment_id": 1, "status": "ready",
+                       "method": "located", "record_id": "r-" + key, "business_key": "b-" + key,
+                       "observed": {"结果总数": count}, "evidence": [key + ".json"]}
+            test_data.write_json(harness.batch / (key + ".json"), binding | {
+                "target_key": "target-1", "source": "线索列表", "checked_at": "2026-12-15T10:00:00+08:00"
+            })
+            bindings.append(binding)
+        test_data.write_json(harness.batch / test_data.REGISTER,
+                             test_data.register(harness.project, harness.run, harness.scope, bindings))
+
+    blocked, ready = await harness.prepare(invoke=prepare_data)
+    assert not blocked
+    assert {r["key"]: r["record_id"] for r in ready["C2"]} == {"sample": "r-leads", "other": "r-other"}
 
 
 @pytest.mark.anyio

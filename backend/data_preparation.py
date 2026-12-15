@@ -416,40 +416,52 @@ def copy_preparation(batch, sources):
     return bindings
 
 
-def shared_preparation_cases(cases, plans, supplements):
-    """Collapse explicitly shared, identical read-only plans in the same batch."""
+def shared_item_aliases(cases, plans, supplements):
+    """Find identical read-only requirements, including partially overlapping plans."""
     sources, aliases = {}, {}
     for code in cases:
-        plan = plans[code]
-        if supplements.get(code) or not all(item.get("share_read_only") is True for item in plan):
+        if supplements.get(code):
             continue
-        source = sources.setdefault(test_data.digest(plan), code)
-        if source != code:
-            aliases[code] = source
+        for item in plans[code]:
+            if item.get("mode") != "select" or not item.get("dataset") or item.get("share_read_only") is not True:
+                continue
+            signature = test_data.digest({k: v for k, v in item.items() if k != "key"})
+            source = sources.setdefault(signature, (code, item["key"]))
+            if source[0] != code:
+                aliases[(code, item["key"])] = source
     return aliases
 
 
-def bind_shared_preparation(batch, scope, aliases, ready):
-    """Attach verified source observations to the equivalent use cases."""
-    additions = []
+def bind_shared_items(batch, scope, aliases):
+    """Copy only independently verified source bindings into each target's local key."""
+    register = test_data.read_json(batch, test_data.REGISTER)
+    if not isinstance(register, dict) or not isinstance(register.get("bindings"), list):
+        return
+    rows = register["bindings"]
     verify = test_data.evidence_verifier(batch, scope)
-    for code, source in aliases.items():
-        for row in ready.get(source, []):
-            path = next(path for path in row["evidence"] if verify(row | {"evidence": [path]}))
+    additions = []
+    for (code, key), (source, source_key) in aliases.items():
+        source_rows = [r for r in rows if isinstance(r, dict) and r.get("case_id") == source and r.get("key") == source_key]
+        requirement = next(i for i in scope["plans"][source] if i["key"] == source_key)
+        try:
+            checked = test_data.checked_bindings([requirement], source_rows, scope["environments"], verify)
+        except ValueError:
+            continue
+        for row in checked:
+            path = next(p for p in row["evidence"] if verify(row | {"evidence": [p]}))
             proof = test_data.read_json(batch, path)
-            relative = Path("reused-data") / "shared" / (test_data.digest([code, row["key"], row["environment_id"]]) + ".json")
+            relative = Path("reused-data") / "shared" / (test_data.digest([code, key, row["environment_id"]]) + ".json")
             destination = batch / relative
             if destination.resolve() != batch.resolve() / relative:
                 raise ExecutionBlocked("共享测试数据的证据路径无效。")
             destination.parent.mkdir(parents=True, exist_ok=True)
             test_data.write_json(destination, proof | {
-                "case_id": code, "shared_from_case": source, "shared_from_evidence": path,
-                "shared_from_digest": test_data.digest(proof),
+                "case_id": code, "key": key, "shared_from_case": source, "shared_from_key": source_key,
+                "shared_from_evidence": path, "shared_from_digest": test_data.digest(proof),
             })
-            additions.append(row | {"case_id": code, "evidence": [relative.as_posix(), path]})
-    register = test_data.read_json(batch, test_data.REGISTER)
-    if isinstance(register, dict) and isinstance(register.get("bindings"), list):
-        kept = [row for row in register["bindings"] if not isinstance(row, dict) or row.get("case_id") not in aliases]
+            additions.append(row | {"case_id": code, "key": key, "evidence": [relative.as_posix(), path]})
+    if aliases:
+        kept = [r for r in rows if not isinstance(r, dict) or (r.get("case_id"), r.get("key")) not in aliases]
         test_data.write_json(batch / test_data.REGISTER, register | {"bindings": kept + additions})
 
 
@@ -667,13 +679,17 @@ async def prepare(root, job, lease, store, scope, batch, manifest, definitions, 
         tid = job["id"]
         notes = {k: v for k, v in db.execute("SELECT code,note FROM qa_preparation_notes WHERE ticket=? AND attempt=?",
                                             (tid, quality.primary_ref(db, tid))) if k in cases}
-    aliases = shared_preparation_cases(cases, scope["plans"], notes)
-    cases = {code: title for code, title in cases.items() if code not in aliases}
-    verify_cases = {code: title for code, title in all_cases.items() if code not in aliases}
+    aliases = shared_item_aliases(cases, scope["plans"], notes)
+    requested_plans = {
+        code: [item for item in scope["plans"][code] if (code, item["key"]) not in aliases]
+        for code in cases
+    }
+    cases = {code: title for code, title in cases.items() if requested_plans[code]}
+    verify_cases = all_cases
     datasets = {}
     reusable_datasets = {}
     for code in cases:
-        for item in scope["plans"][code]:
+        for item in requested_plans[code]:
             if dataset := item.get("dataset"):
                 datasets.setdefault(dataset, []).append({
                     "case_id": code, "key": item["key"], "expected_count": item.get("expected_count"),
@@ -684,7 +700,7 @@ async def prepare(root, job, lease, store, scope, batch, manifest, definitions, 
     if reusable_datasets:
         with quality.transaction(store) as db:
             registered_datasets = redact.fields(product_datasets.candidates(db, job, reusable_datasets))
-    candidates = phone_candidates({code: scope["plans"][code] for code in cases})
+    candidates = phone_candidates({code: requested_plans[code] for code in cases})
     if access is not None:
         access.pop("verifiedPhones", None)
         if candidates and isinstance(redact, casefiles.Redactor):
@@ -692,7 +708,7 @@ async def prepare(root, job, lease, store, scope, batch, manifest, definitions, 
             patterns.extend(number for pool in candidates.values() for number in pool)
             redact.pattern = re.compile("|".join(patterns))
     test_data.write_json(request, {"supplements": notes, "phone_candidates": candidates, "project_id": project, "run_id": run, "batch": relative, "cases": cases,
-                                  "plans": {code: scope["plans"][code] for code in cases},
+                                  "plans": {code: requested_plans[code] for code in cases},
                                   "datasets": datasets, "registered_datasets": registered_datasets,
                                   "target_key": scope["target_key"], "environments": scope["environments"]})
     instructions = f"""
@@ -755,13 +771,17 @@ select 只查找，absent 只查重。保留本轮标记，按实际记录 ID �
         verify_frozen_files()
         check()
         while True:
+            if aliases:
+                bind_shared_items(batch, scope, aliases)
             ready, blocked = test_data.readiness(batch, manifest, scope, verify_cases)
             if access is not None and candidates:
                 access["verifiedPhones"] = filter_unverified_phones(scope, candidates, ready, blocked)
             verify_repair_scope(ready)
             if not blocked:
                 break
-            packet, repairable = readiness_error_packet(blocked, redact)
+            packet, repairable = readiness_error_packet(
+                {code: reason for code, reason in blocked.items() if requested_plans.get(code)}, redact
+            )
             can_retry = (
                 bool(repairable)
                 and attempts < limit
@@ -777,6 +797,7 @@ select 只查找，absent 只查重。保留本轮标记，按实际记录 ID �
             repair_instructions = f"""
 这是在同一个 Codex thread 中执行的「测试数据准备修复」回合，不是重新开始准备阶段。
 只处理下列受影响用例：{case_ids}。读取本目录 {error_packet_path.name}，逐项修复后重新自检。
+仅修复本轮请求 plans 中实际需要准备的数据项。共享绑定由平台生成，不自行创建共享样本。
 禁止重做整个阶段、重复创建已就绪样本或改写其他用例。已核验就绪 binding 的 business_key、record_id、observed 和证据内容必须保持原样。
 只能修改当前批次 {relative}/{test_data.REGISTER} 及受影响条目引用的真实回查证据；不得修改 execution_manifest.json、qa-test-data.json、execution_result.json 或已审数据方案。
 不得伪造证据、绕过平台校验或在状态不确定时重试。环境、权限、登录或入口不可用时保留阻塞，不要猜测。
@@ -793,11 +814,6 @@ select 只查找，absent 只查重。保留本轮标记，按实际记录 ID �
             )
             verify_frozen_files()
             check()
-        if aliases:
-            bind_shared_preparation(batch, scope, aliases, ready)
-            shared_ready, shared_blocked = test_data.readiness(batch, manifest, scope, aliases)
-            ready.update(shared_ready)
-            blocked.update({code: blocked.get(aliases[code], reason) for code, reason in shared_blocked.items()})
         blocked = redact.fields(blocked)
         publish(store, job, lease, all_cases, ready, blocked)
         return [
