@@ -35,6 +35,9 @@ if [[ -z "${CHUANGLIAN_CODEX_BIN:-}" && -x "$bundled_codex" ]] && ! command -v c
     export CHUANGLIAN_CODEX_BIN="$bundled_codex"
 fi
 
+export CHUANGLIAN_STAGE_REVIEW_MODEL=gpt-6.2-sol
+export CHUANGLIAN_STAGE_REVIEW_EFFORT=medium
+
 print "正在启动创联教育自动化测试平台。保留此终端窗口，按 Ctrl+C 可停止服务。"
 print "本机访问 $local_url/#team/home"
 if [[ -n "$lan_ip" ]]; then

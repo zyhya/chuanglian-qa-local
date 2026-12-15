@@ -200,12 +200,15 @@ class Store:
             if not db.execute("SELECT 1 FROM models WHERE id=? AND deleted=0", (model_id,)).fetchone():
                 raise catalog.MissingEntry
             active = db.execute("""SELECT t.id, t.payload->>'$.execution.agentName' AS agent
-                FROM tickets t WHERE t.payload->>'$.execution.modelId'=? AND
+                FROM tickets t WHERE (t.payload->>'$.execution.modelId'=? OR EXISTS(
+                  SELECT 1 FROM json_each(t.payload,'$.execution.stageModels') s
+                  WHERE s.value->>'$.modelId'=?)) AND
                 (t.status IN ('queued','running') OR EXISTS(SELECT 1 FROM case_runs r
-                 WHERE r.ticket_id=t.id AND r.status IN ('queued','running'))) ORDER BY t.id LIMIT 1""", (model_id,)).fetchone()
+                 WHERE r.ticket_id=t.id AND r.status IN ('queued','running'))) ORDER BY t.id LIMIT 1""", (model_id, model_id)).fetchone()
             if active:
                 raise ValueError(f"不能删除。执行器「{active['agent'] or '历史执行器'}」的提测单 QA-{active['id']:04d} 有运行中或排队的任务。")
-            bound = [row[0] for row in db.execute("SELECT name FROM agents WHERE modelId=? AND enabled=1 ORDER BY id", (model_id,))]
+            bound = [row[0] for row in db.execute("""SELECT name FROM agents a WHERE enabled=1 AND (modelId=? OR
+                EXISTS(SELECT 1 FROM json_each(a.stageModels) WHERE value=?)) ORDER BY id""", (model_id, model_id))]
             if bound:
                 raise ValueError("不能删除。已启用的执行器「" + "」「".join(bound) + "」绑定了此模型。请先更换模型或停用执行器。")
             db.execute("DELETE FROM model_keys WHERE modelId=?", (model_id,))

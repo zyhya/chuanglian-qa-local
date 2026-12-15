@@ -15,7 +15,25 @@ from urllib.parse import urlsplit
 from . import materials, retests
 from . import quality as q
 from .chat_codex import ChatUnavailable, CodexChat
+from . import chat_executor, providers
+from dataclasses import dataclass
 from .ticket_chat import scrub
+
+
+@dataclass(frozen=True)
+class LocalAnalystProfile:
+    model: str
+    effort: str
+
+    @property
+    def arguments(self):
+        args = ["--model", self.model] if self.model else []
+        if self.effort:
+            args.extend(["-c", "model_reasoning_effort=" + json.dumps(self.effort)])
+        return args
+
+    def environment(self):
+        return {}
 
 
 class Analyst(CodexChat):
@@ -388,6 +406,40 @@ def save_repository(store, tid, iid, user, revision, url, ref):
             """, (url, ref, tid))
 
 
+class ConfiguredAnalyst(Analyst):
+    def __init__(self, profile):
+        super().__init__(timeout=120)
+        self.profile = profile
+
+    async def executor(self):
+        return self.profile
+
+    async def verify(self, binary, profile=None):
+        issue = await super().verify(binary, profile)
+        if not issue and isinstance(profile, LocalAnalystProfile):
+            import tempfile
+            from pathlib import Path
+            with tempfile.TemporaryDirectory(prefix="qa-analyst-check-") as directory:
+                if await self.run([binary, "login", "status"], Path(directory)) != 0:
+                    return "执行机的 Codex 登录不可用，请联系平台管理员。"
+        return issue
+
+
+def analyst_profile(store, execution):
+    selected = (execution.get("stageModels") or {}).get("defect_analysis") or execution
+    engine = selected.get("engine", "codex")
+    if engine == "codex":
+        return LocalAnalystProfile(selected.get("code", ""), selected.get("effort", ""))
+    if engine not in providers.SERVICES or "codex" not in providers.runtimes(engine, selected.get("protocol")):
+        raise ValueError("缺陷代码分析需要支持 Codex Responses 的模型，请在执行器中配置此阶段")
+    service = providers.service_config(engine, selected.get("baseUrl"), selected.get("protocol"))
+    key = store.model_key(selected.get("modelId"), engine, selected.get("baseUrl", "")) or providers.environment_key(engine)
+    if not key:
+        raise ValueError("缺陷代码分析的模型缺少 API Key")
+    return chat_executor.ChatExecutor(selected.get("code", ""), engine, service["name"], service["responses"],
+                                      selected.get("effort", ""), store.directory / "analyst-codex", None, key)
+
+
 class AnalysisService:
     def __init__(self):
         self.model = Analyst(timeout=120)
@@ -400,6 +452,7 @@ class AnalysisService:
         with q.transaction(store) as db:
             issue = assigned_issue(db, tid, iid, user, body.revision)
             ticket = json.loads(q.ticket_row(db, tid)["payload"])
+            execution = ticket.get("execution") or {}
             configured = ticket.get("gitRepo")
             supplied = materials.git_address(body.gitRepo) if body.gitRepo else ""
             url = supplied or configured
@@ -417,11 +470,14 @@ class AnalysisService:
                 for k, v in record.items()
                 if k in {"title", "steps", "expected", "actual", "version", "module"}
             }
+        configured_model = bool(execution.get("stageModels") or execution.get("code") or execution.get("effort")
+                                or execution.get("engine", "codex") != "codex")
+        model = ConfiguredAnalyst(analyst_profile(store, execution)) if configured_model else self.model
         self.active.add(iid)
         try:
             async with self.slots:
                 if not supplement:
-                    if problem := await self.model.unavailable():
+                    if problem := await model.unavailable():
                         raise ValueError(problem)
                 commit, branch, parts = await asyncio.to_thread(
                     read_source, url, ref, facts
@@ -431,10 +487,10 @@ class AnalysisService:
                 if not parts:
                     raise ValueError("仓库已读取，但该版本没有可供核对的业务源码，请核对被测版本和代码目录")
                 if supplement:
-                    if problem := await self.model.unavailable():
+                    if problem := await model.unavailable():
                         raise ValueError(problem)
                 prompt = q.encode(dict(defect=facts, commit=commit, sources=parts))
-                result = clean_answer(await self.model.answer(prompt), parts)
+                result = clean_answer(await model.answer(prompt), parts)
             result.update(
                 commit=commit,
                 branch=branch,

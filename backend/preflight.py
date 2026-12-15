@@ -1,5 +1,7 @@
 """Probe only an enabled, configured product environment from the runner host."""
 
+import json
+
 import httpx
 from urllib.parse import urlsplit, urljoin
 from . import quality as q, environment_accounts, dispatch
@@ -27,6 +29,12 @@ def context(db, project, product, ids, agent):
     ).fetchone()
     if not profile or not profile["enabled"] or not profile["modelEnabled"]:
         raise ValueError("执行器或模型已停用，请检查 Agent 配置")
+    stage_models = []
+    for model_id in json.loads(profile["stageModels"]).values():
+        model = db.execute("SELECT id,enabled,deleted,configRevision,engine,protocol FROM models WHERE id=?", (model_id,)).fetchone()
+        if not model or not model["enabled"] or model["deleted"]:
+            raise ValueError("阶段模型已停用，请检查 Agent 配置")
+        stage_models.append(dict(model))
     for e in envs:
         row = db.execute(
             "SELECT revision FROM environment_logins WHERE environment_id=?", (e["id"],)
@@ -38,7 +46,7 @@ def context(db, project, product, ids, agent):
             accountRevision=row[0] if row else 0, probePath=probe[0] if probe else ""
         )
     return envs, q.digest(
-        [project, product, sorted(envs, key=lambda e: e["id"]), dict(profile)]
+        [project, product, sorted(envs, key=lambda e: e["id"]), dict(profile), stage_models]
     )
 
 

@@ -86,6 +86,11 @@ _BASE = {
         "soft": 5400, "hard": 7200, "repairs": 1, "budget": 360_000,
         "tools": ("shell", "files", "qa_runtime", "qa_test_data", "browser", "pytest"),
     },
+    "defect_analysis": {
+        "sandbox": "read-only", "approval_policy": "never",
+        "soft": 120, "hard": 120, "repairs": 0, "budget": 40_000,
+        "tools": (),
+    },
     "repair": {
         "sandbox": "workspace-write", "approval_policy": "never",
         "soft": 900, "hard": 1800, "repairs": 0, "budget": 40_000,

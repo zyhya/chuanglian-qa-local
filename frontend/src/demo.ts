@@ -5,12 +5,11 @@ import {
   type Counts,
   type RunEvent,
 } from "./tickets";
-import { agentSkill, executionFor, initialCatalog, sampleNames, skillBinding, type Catalog } from "./catalog";
+import { executionFor, sampleNames, type Catalog } from "./catalog";
 
 import { resumeTime, demoDefinitions } from "./quality";
 import { demoDataPreparationTime, demoPreflightTime, demoSchedule, demoWait, type DemoJob } from "./demoQueue";
 import { demoCases, demoExecutionBlock, demoDesignRuns, demoPreparation, setDemoDesignStarts } from "./demoDossier";
-const sampleExecution = executionFor(initialCatalog());
 
 const examples = [
   ["订单中心", "订单退款流程回归", "v2.8.0", "林然"],
@@ -142,7 +141,7 @@ function finishDemo(ticket: Ticket): Ticket {
   };
 }
 export function seedTickets(anchor: number, catalog: Catalog): Ticket[] {
-  const execution = { ...sampleExecution, ...skillBinding(agentSkill(catalog)) };
+  const execution = executionFor(catalog);
   const base = new Date(anchor);
   const daily = [2, 5, 3, 6, 4, 7, 4];
   const result: Ticket[] = [];

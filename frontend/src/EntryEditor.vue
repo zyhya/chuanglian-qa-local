@@ -8,7 +8,7 @@ import AccountInputs from "./AccountInputs.vue";
 import { api, hostedPreview } from "./api";
 import type { TestAccount } from "./tickets";
 import {
-  efforts,
+  efforts, stageModelLabels,
   apiProviders, engineNames, isApiProvider, supportsAgent, runtimeNames, skillLabel, agentSkill, type AgentType, type ApiProtocol, type Engine, type WorkflowSkill,
   names,
   type Kind,
@@ -68,6 +68,10 @@ watch(models, options => {
     : options.find(m => m.enabled)?.id;
 }, { immediate: true, flush: "sync" });
 const needsAgent = computed(() => props.kind === "agents" && (!agentType.value || !modelId.value));
+const stageModels = ref<Record<string, number>>({ ...props.entry?.stageModels });
+watch(agentType, (current, previous) => {
+  if (previous && current !== previous) stageModels.value = {};
+});
 const selectedSkill = ref(agentSkill(props.catalog, props.entry)?.id);
 const isDefault = ref(!!props.entry?.isDefault), uploadingSkill = ref(false);
 function selectEngine() {
@@ -134,6 +138,7 @@ async function submit() {
           : {
               ...common,
               modelId: modelId.value,
+              stageModels: Object.fromEntries(Object.entries(stageModels.value).filter(([, id]) => !!id)),
               agentType: agentType.value,
               skillId: selectedSkill.value, isDefault: enabled.value && isDefault.value,
               instructions: instructions.value.trim(),
@@ -293,6 +298,19 @@ async function submit() {
             </select></label
           >
           <small v-if="agentType && !models.length" class="field-help">请在模型配置中启用与该 Agent 兼容的模型。</small>
+          <details class="field">
+            <summary>分阶段模型配置</summary>
+            <small class="field-help">未选择时继承执行模型。缺陷代码分析需要支持 Codex Responses 的模型和 Codex CLI。</small>
+            <label v-for="(label, stage) in stageModelLabels" :key="stage" class="field">
+              {{ label }}
+              <select :value="stageModels[stage] || ''" @change="stageModels[stage] = Number(($event.target as HTMLSelectElement).value)">
+                <option value="">继承执行模型</option>
+                <option v-for="m in models.filter(item => item.enabled && (stage !== 'defect_analysis' || supportsAgent(item.engine || 'codex', 'codex', item.protocol)))" :key="m.id" :value="m.id">
+                  {{ m.name }} · {{ m.code || '本机默认' }} · {{ efforts[m.effort || ''] || '默认' }}
+                </option>
+              </select>
+            </label>
+          </details>
           <div class="skill-field">
             <label class="field">工作流 Skill<b> *</b>
               <select v-model="selectedSkill" required>

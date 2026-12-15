@@ -53,6 +53,7 @@ export type Entry = {
   code?: string;
   effort?: string;
   modelId?: number;
+  stageModels?: Record<string, number>;
   engine?: Engine;
   baseUrl?: string;
   protocol?: ApiProtocol | "";
@@ -66,6 +67,14 @@ export type Entry = {
   databases?: Database[];
   versions?: string[];
 };
+export const stageModelLabels = {
+  review: "需求与用例评审",
+  data_prepare: "测试数据准备",
+  smoke: "冒烟测试",
+  regression: "完整回归",
+  repair: "测试数据登记修复",
+  defect_analysis: "缺陷代码分析",
+} as const;
 export type EntryInput = Omit<Entry, "id"> & { apiKey?: string };
 export type EnvironmentLoginEdit = { accounts: TestAccount[]; sheet?: File; revision: number; removed: [string,string][] };
 export type Catalog = Record<Kind, Entry[]> & { skills: WorkflowSkill[]; lastSkillId?: number; lastDeletedModelId?: number; demoInventoryId?: number; demoExamples?: Record<number, { productId: number; environmentId: number }> };
@@ -81,6 +90,7 @@ export type Execution = {
   baseUrl?: string;
   protocol?: ApiProtocol | "";
   agentType?: AgentType;
+  stageModels?: Record<string, { modelId: number; modelName: string; code: string; effort: string; engine: Engine; baseUrl?: string; protocol?: ApiProtocol | "" }>;
   skillId?: number;
   skillName?: string;
   pageDriver?: PageDriver;
@@ -240,6 +250,11 @@ export function executionFor(catalog: Catalog, agentId?: number): Execution {
     engine: model.engine || "codex",
     ...(model.engine === "custom" ? {baseUrl: model.baseUrl, protocol: model.protocol} : {}),
     agentType: agent.agentType || "codex",
+    stageModels: Object.fromEntries(Object.entries(agent.stageModels || {}).flatMap(([stage, id]) => {
+      const m = catalog.models.find(row => row.id === id && row.enabled);
+      return m ? [[stage, { modelId: m.id, modelName: m.name, code: m.code || "", effort: m.effort || "",
+        engine: m.engine || "codex", baseUrl: m.baseUrl, protocol: m.protocol }]] : [];
+    })),
     ...skillBinding(skill),
   };
 }
@@ -266,10 +281,19 @@ export function saveDemoEntry(
     )
   )
     throw new Error("请选择已启用的模型");
+  if (kind === "agents") {
+    for (const [stage, modelId] of Object.entries(data.stageModels || {})) {
+      if (!(stage in stageModelLabels) || !catalog.models.some(m => m.id === modelId &&
+        (!data.enabled || m.enabled) && supportsAgent(m.engine || "codex", data.agentType || "codex", m.protocol)
+        && (stage !== "defect_analysis" || supportsAgent(m.engine || "codex", "codex", m.protocol)))) {
+        throw new Error("请选择与 Agent 兼容的已启用阶段模型");
+      }
+    }
+  }
   if (
     kind === "models" &&
     !data.enabled &&
-    catalog.agents.some((a) => a.modelId === id && a.enabled)
+    catalog.agents.some((a) => (a.modelId === id || Object.values(a.stageModels || {}).includes(id!)) && a.enabled)
   )
     throw new Error(
       "有已启用的 Agent 正在使用此模型，请先调整该 Agent 的模型或停用 Agent",

@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 from typing import Annotated, Literal
 
@@ -65,6 +66,7 @@ class Agent(Entry):
     modelId: int = Field(gt=0)
     skillId: int | None = Field(default=None, gt=0)
     isDefault: bool = False
+    stageModels: dict[str, int] = Field(default_factory=dict)
     instructions: Annotated[
         str, StringConstraints(strip_whitespace=True, max_length=2000)
     ] = ""
@@ -138,6 +140,9 @@ def initialize(db):
     if new_engines:
         db.execute("ALTER TABLE models ADD COLUMN engine TEXT NOT NULL DEFAULT 'codex'")
     agent_columns = {row["name"] for row in db.execute("PRAGMA table_info(agents)")}
+    migrate_stage_models = "stageModels" not in agent_columns
+    if migrate_stage_models:
+        db.execute("ALTER TABLE agents ADD COLUMN stageModels TEXT NOT NULL DEFAULT '{}'")
     if "skillId" not in agent_columns:
         db.execute("ALTER TABLE agents ADD COLUMN skillId INTEGER REFERENCES workflow_skills(id)")
     if "isDefault" not in agent_columns:
@@ -160,6 +165,24 @@ def initialize(db):
                 name += "（平台）"
             db.execute("INSERT INTO models(engine,name,code) VALUES(?,?,?)", (engine, name, code))
     ensure_default(db)
+    if migrate_stage_models:
+        # Preserve the previous local review override for the default Codex executor.
+        review_code = os.getenv("CHUANGLIAN_STAGE_REVIEW_MODEL", "").strip()
+        review_effort = os.getenv("CHUANGLIAN_STAGE_REVIEW_EFFORT", "").strip()
+        default = db.execute("""SELECT a.id FROM agents a JOIN models m ON m.id=a.modelId
+            WHERE a.isDefault=1 AND a.agentType='codex' AND m.engine='codex'""").fetchone()
+        if default and review_code and review_effort in ("", "low", "medium", "high", "xhigh", "max", "ultra"):
+            model = db.execute("""SELECT id FROM models WHERE engine='codex' AND code=? AND effort=?
+                AND enabled=1 AND deleted=0 LIMIT 1""", (review_code, review_effort)).fetchone()
+            if not model:
+                name = "Codex 评审模型"
+                while db.execute("SELECT 1 FROM models WHERE name=?", (name,)).fetchone():
+                    name += "（迁移）"
+                model_id = db.execute("INSERT INTO models(name,engine,code,effort) VALUES(?,'codex',?,?)",
+                                      (name, review_code, review_effort)).lastrowid
+            else:
+                model_id = model["id"]
+            db.execute("UPDATE agents SET stageModels=? WHERE id=?", (json.dumps({"review": model_id}), default["id"]))
     for row in db.execute(
         "SELECT id,payload FROM tickets WHERE json_extract(payload,'$.projectId') IS NULL"
     ).fetchall():
@@ -190,8 +213,10 @@ def ensure_default(db):
 
 
 def check_ticket_model(db, ticket_id):
-    if db.execute("""SELECT 1 FROM tickets t JOIN models m ON m.id=t.payload->>'$.execution.modelId'
-                     WHERE t.id=? AND m.deleted=1""", (ticket_id,)).fetchone():
+    if db.execute("""SELECT 1 FROM tickets t JOIN models m ON m.deleted=1 AND
+                     (m.id=t.payload->>'$.execution.modelId' OR EXISTS(
+                       SELECT 1 FROM json_each(t.payload,'$.execution.stageModels') s
+                       WHERE m.id=s.value->>'$.modelId')) WHERE t.id=?""", (ticket_id,)).fetchone():
         raise ValueError("本单使用的模型已删除，请选择其他执行器重新提测。")
 
 
@@ -203,6 +228,9 @@ def entries(db, kinds=None):
         ]
         for kind in SCHEMAS if kinds is None or kind in kinds
     }
+    if "agents" in result:
+        for agent in result["agents"]:
+            agent["stageModels"] = json.loads(agent["stageModels"])
     if "models" in result:
         configured = set(map(tuple, db.execute("SELECT modelId,engine,baseUrl FROM model_keys")))
         for model in result["models"]:
@@ -272,6 +300,20 @@ def save_entry(db, kind, values, entry_id, *, agent_options=None):
             db.execute("UPDATE agents SET isDefault=0 WHERE isDefault=1")
         elif entry_id and values["enabled"]:
             values["isDefault"] = bool(db.execute("SELECT isDefault FROM agents WHERE id=?", (entry_id,)).fetchone()[0])
+        from .stage_config import STAGES
+        stages = values.get("stageModels", {})
+        if any(stage not in STAGES or type(model_id) is not int or model_id < 1
+               for stage, model_id in stages.items()):
+            raise ValueError("请选择有效的阶段和模型")
+        for model_id in stages.values():
+            stage_model = db.execute("SELECT enabled,engine,protocol FROM models WHERE id=? AND deleted=0", (model_id,)).fetchone()
+            if not stage_model or (values["enabled"] and not stage_model["enabled"]):
+                raise ValueError("请选择已启用的阶段模型")
+            if agent_type not in providers.runtimes(stage_model["engine"], stage_model["protocol"]):
+                raise ValueError("阶段模型与所选 Agent 不兼容")
+            if model_id == stages.get("defect_analysis") and "codex" not in providers.runtimes(stage_model["engine"], stage_model["protocol"]):
+                raise ValueError("缺陷代码分析需要支持 Codex Responses 的模型")
+        values["stageModels"] = json.dumps(stages, ensure_ascii=False)
         model = db.execute(
             "SELECT enabled,engine,protocol FROM models WHERE id=? AND deleted=0", (values["modelId"],)
         ).fetchone()
@@ -283,7 +325,8 @@ def save_entry(db, kind, values, entry_id, *, agent_options=None):
         kind == "models"
         and not values["enabled"]
         and db.execute(
-            "SELECT 1 FROM agents WHERE modelId=? AND enabled=1", (entry_id,)
+            """SELECT 1 FROM agents a WHERE a.enabled=1 AND
+               (a.modelId=? OR EXISTS(SELECT 1 FROM json_each(a.stageModels) WHERE value=?))""", (entry_id, entry_id)
         ).fetchone()
     ):
         raise ValueError(
@@ -295,7 +338,8 @@ def save_entry(db, kind, values, entry_id, *, agent_options=None):
         raise ValueError("ZCode 本机配置使用执行机上选定的模型")
     if kind == "models" and entry_id:
         supported = providers.runtimes(values.get("engine", "codex"), values.get("protocol"))
-        if any(row[0] not in supported for row in db.execute("SELECT agentType FROM agents WHERE modelId=?", (entry_id,))):
+        if any(row[0] not in supported for row in db.execute("""SELECT agentType FROM agents a WHERE modelId=? OR
+                EXISTS(SELECT 1 FROM json_each(a.stageModels) WHERE value=?)""", (entry_id, entry_id))):
             raise ValueError("该模型仍绑定不兼容的 Agent，请先调整对应执行器")
     cols = [field for field in SCHEMAS[kind].model_fields if field != "probePath"]
     args = [values[col] if col in values else SCHEMAS[kind].model_fields[col].default for col in cols]
@@ -318,7 +362,10 @@ def save_entry(db, kind, values, entry_id, *, agent_options=None):
     if kind == "agents":
         ensure_default(db)
     row = db.execute(f"SELECT * FROM {kind} WHERE id=?", (entry_id,)).fetchone()
-    return dict(row) | {"enabled": bool(row["enabled"])}
+    result = dict(row) | {"enabled": bool(row["enabled"])}
+    if kind == "agents":
+        result["stageModels"] = json.loads(result["stageModels"])
+    return result
 
 
 def select_execution(db, payload):
@@ -353,10 +400,19 @@ def select_execution(db, payload):
     ).fetchone()
     if not agent:
         raise ValueError("请选择已启用并绑定可用模型的 Agent")
+    selected = dict(agent)
+    stored_stages = db.execute("SELECT stageModels FROM agents WHERE id=?", (agent["agentId"],)).fetchone()
+    selected["stageModels"] = {}
+    for stage, model_id in json.loads(stored_stages[0]).items():
+        model = db.execute("""SELECT id AS modelId,name AS modelName,code,effort,engine,baseUrl,protocol
+                              FROM models WHERE id=? AND enabled=1 AND deleted=0""", (model_id,)).fetchone()
+        if not model or selected["agentType"] not in providers.runtimes(model["engine"], model["protocol"]):
+            raise ValueError("执行器的阶段模型不可用，请更新配置")
+        selected["stageModels"][stage] = dict(model)
     snapshot = dict(payload)
     snapshot.pop("project", None)
     return snapshot | {
         "projectId": project["id"],
         "agentId": agent["agentId"],
-        "execution": dict(agent),
+        "execution": selected,
     }

@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 from contextlib import ExitStack, closing, suppress
+from dataclasses import replace
 from pathlib import Path
 
 from . import execution_guard, app_server, case_scripts, cli_process, data_preparation, feishu_prototype, preparation_browser, runner_session, smoke_design, stage_audit, stage_config, test_data
@@ -446,13 +447,18 @@ class Runner:
     def profile_statuses(self):
         with closing(self.store.connect()) as db:
             profiles = [dict(row) for row in db.execute("""
-                SELECT a.id,a.name,a.agentType,a.isDefault,a.enabled,m.engine,
+                SELECT a.id,a.name,a.agentType,a.isDefault,a.enabled,a.stageModels,m.engine,
                        CASE WHEN m.deleted=1 THEN '模型已删除' ELSE m.name END AS modelName,
                        m.code AS modelCode,m.enabled AS modelEnabled,k.modelId IS NOT NULL AS hasKey,
                        s.name AS skillName,s.version AS skillVersion,s.digest AS skillDigest,s.pageDriver
                 FROM agents a JOIN models m ON m.id=a.modelId LEFT JOIN model_keys k ON k.modelId=m.id AND k.engine=m.engine AND k.baseUrl=m.baseUrl
                 JOIN workflow_skills s ON s.id=coalesce(a.skillId,(SELECT id FROM workflow_skills WHERE builtin=1))
                 ORDER BY a.isDefault DESC,a.enabled DESC,a.id""")]
+            stage_models = {row["id"]: dict(row) for row in db.execute("""
+                SELECT m.id,m.name,m.engine,m.enabled,m.deleted,m.protocol,
+                       k.modelId IS NOT NULL AS hasKey
+                FROM models m LEFT JOIN model_keys k
+                ON k.modelId=m.id AND k.engine=m.engine AND k.baseUrl=m.baseUrl""")}
         for profile in profiles:
             route = profile["agentType"] + "/" + profile["engine"]
             state = self.info["engines"].get(route)
@@ -473,6 +479,25 @@ class Runner:
                     status, reason = "setup", "，".join(missing)
             elif not state["online"]:
                 status, reason = "setup", state["note"]
+            stages = json.loads(profile.pop("stageModels"))
+            if status == "ready":
+                for model_id in stages.values():
+                    model = stage_models.get(model_id)
+                    if not model or not model["enabled"] or model["deleted"]:
+                        status, reason = "setup", "阶段模型已停用或删除，请更新执行器配置"
+                        break
+                    route = profile["agentType"] + "/" + model["engine"]
+                    stage_state = self.info["engines"].get(route) or {}
+                    if profile["agentType"] not in providers.runtimes(model["engine"], model["protocol"]):
+                        status, reason = "setup", "阶段模型与 Agent 不兼容"
+                        break
+                    if model["engine"] in providers.SERVICES:
+                        if not stage_state.get("runtimeOnline") or not (model["hasKey"] or providers.environment_key(model["engine"])):
+                            status, reason = "setup", f"阶段模型「{model['name']}」缺少可用的执行环境或 API Key"
+                            break
+                    elif not stage_state.get("online"):
+                        status, reason = "setup", f"阶段模型「{model['name']}」的执行环境不可用"
+                        break
             profile.update(status=status, reason=reason)
         return profiles
 
@@ -915,8 +940,39 @@ class Runner:
             instructions = skill_library.stage_instructions(
                 workflow, job, skill_stage, instructions, bool((session_slot or {}).get("session")))
             policy = stage_config.get(stage)
-            selected_model = policy.resolved_model(config.get("code"))
-            selected_effort = policy.resolved_effort(config.get("effort"))
+            if "stageModels" in config or config.get("engine", "codex") != "codex":
+                # Submitted configurations own their stage choices.
+                policy = replace(policy, model=None, effort=None)
+            stage_execution = (config.get("stageModels") or {}).get(stage) or config
+            stage_engine = stage_execution.get("engine", "codex")
+            selected_model = policy.resolved_model(stage_execution.get("code"))
+            selected_effort = policy.resolved_effort(stage_execution.get("effort"))
+            child_env = base_child_env.copy()
+            child_env.pop("QA_MODEL_ACCESS_KEY", None)
+            model_args = ["--model", selected_model] if selected_model else []
+            if stage_engine in providers.SERVICES:
+                service = providers.service_config(stage_engine, stage_execution.get("baseUrl"), stage_execution.get("protocol"))
+                key = self.store.model_key(stage_execution.get("modelId"), stage_engine, stage_execution.get("baseUrl", "")) or providers.environment_key(stage_engine)
+                if not key:
+                    raise requirement_qa.ExecutionBlocked(f"请为本阶段选用的 {providers.SERVICES[stage_engine]['name']} 模型填写 API Key")
+                if runtime == "zcode":
+                    child_env = zcode_runtime.provider_environment(child_env, resources, stage_engine, service, selected_model, key)
+                else:
+                    child_env["QA_MODEL_ACCESS_KEY"] = key
+                    section = f"model_providers.qa_{stage_engine}."
+                    for setting in (f'model_provider="qa_{stage_engine}"', section + 'name=' + json.dumps(service["name"], ensure_ascii=False),
+                                    section + 'base_url=' + json.dumps(service["responses"]),
+                                    section + 'wire_api="responses"', section + 'env_key="QA_MODEL_ACCESS_KEY"',
+                                    'shell_environment_policy.inherit="core"'):
+                        model_args.extend(["-c", setting])
+            if selected_effort:
+                model_args.extend(["-c", "model_reasoning_effort=" + json.dumps(selected_effort)])
+            slot = session_slot if session_slot is not None else {}
+            identity = (stage_engine, stage_execution.get("modelId"), selected_model)
+            changed_repair_session = bool(repair and slot.get("session") and slot.get("modelIdentity") != identity)
+            if slot.get("modelIdentity") != identity and slot.get("session"):
+                await slot.pop("session").close()
+            slot["modelIdentity"] = identity
             batch_id = task["id"] if task else 0
             events_path = root / f"{log_prefix}-events.jsonl"
             runner_mode = "cli"
@@ -945,7 +1001,7 @@ class Runner:
             guard = execution_guard.Guard(
                 self.store, job["id"], batch_id, policy, root, usage_ledger,
                 ticket_cases=len(planned_cases), stage_cases=stage_cases,
-                call_cases=group_info.get("caseCount", 0), provider=engine, model=selected_model, effort=selected_effort,
+                call_cases=group_info.get("caseCount", 0), provider=stage_engine, model=selected_model, effort=selected_effort,
             )
             audit_id = stage_audit.try_begin(
                 self.store,
@@ -953,7 +1009,7 @@ class Runner:
                 batch_id=batch_id,
                 lease=lease,
                 stage=stage,
-                provider=engine,
+                provider=stage_engine,
                 model=selected_model,
                 effort=selected_effort,
                 token_budget=guard.stage_limit,
@@ -996,7 +1052,7 @@ class Runner:
                 if repair:
                     if not stage_config.repair_turn_enabled():
                         raise runner_session.ExecutionError("测试数据修复回合未启用。")
-                    if runtime != "codex" or existing_session is None:
+                    if runtime != "codex" or (existing_session is None and not changed_repair_session):
                         raise runner_session.ExecutionError("没有可复用的 Codex 线程，禁止回退 CLI 修复。")
                     uses_app_server = True
                 else:
@@ -1040,7 +1096,7 @@ class Runner:
                                 events_path=events_path,
                                 redact=redact,
                                 model=selected_model,
-                                model_provider=f"qa_{engine}" if engine in providers.SERVICES else None,
+                                model_provider=f"qa_{stage_engine}" if stage_engine in providers.SERVICES else None,
                                 on_process=bind_process,
                             )
                             slot["session"] = session
@@ -1194,7 +1250,7 @@ class Runner:
             try:
                 browser_guidance = ""
                 if runtime == "codex" and sys.platform == "darwin":
-                    preparation_browser.stage(root, child_env.get("PLAYWRIGHT_BROWSERS_PATH"))
+                    preparation_browser.stage(root, base_child_env.get("PLAYWRIGHT_BROWSERS_PATH"))
                     browser_guidance = """
 网页准备使用平台入口 ./qa-playwright 本批目录内的准备脚本.py [参数]，这条平台启动规则优先于 Skill 的启动命令。
 先在本批目录写好脚本。脚本内使用 Python Playwright 的 chromium.launch(channel="chromium", headless=True) 与独立 BrowserContext，完成后关闭。
@@ -1306,23 +1362,13 @@ class Runner:
                 job["skillPath"] = skill_library.stage(skill, root)
             except ValueError as exc:
                 raise requirement_qa.ExecutionBlocked(str(exc)) from exc
-            child_env = cli_environment(root)
+            base_child_env = cli_environment(root)
             if config["pageDriver"] == "playwright":
                 # Pin the launcher to this invocation, even for agents that inherit a desktop environment.
-                child_env.pop("PW_TEST_CONNECT_WS_ENDPOINT", None)
-                child_env.pop("PWDEBUG", None)
+                base_child_env.pop("PW_TEST_CONNECT_WS_ENDPOINT", None)
+                base_child_env.pop("PWDEBUG", None)
                 browser_temp = resources.enter_context(tempfile.TemporaryDirectory(prefix=".browser-", dir=root))
-                child_env.update(TMPDIR=str(browser_temp), TMP=str(browser_temp), TEMP=str(browser_temp))
-            key = ""
-            if engine in providers.SERVICES:
-                service = providers.service_config(engine, config.get("baseUrl"), config.get("protocol"))
-                key = self.store.model_key(config.get("modelId"), engine, config.get("baseUrl", "")) or providers.environment_key(engine)
-                if not key:
-                    raise requirement_qa.ExecutionBlocked(f"请为本单选用的 {providers.SERVICES[engine]['name']} 模型填写 API Key")
-                if runtime == "zcode":
-                    child_env = zcode_runtime.provider_environment(child_env, resources, engine, service, config["code"], key)
-                else:
-                    child_env["QA_MODEL_ACCESS_KEY"] = key
+                base_child_env.update(TMPDIR=str(browser_temp), TMP=str(browser_temp), TEMP=str(browser_temp))
             try:
                 if task and task["mode"]=="execute" and job.get("productId"):
                     from . import preflight
@@ -1481,7 +1527,12 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     auxiliary = db.execute("SELECT * FROM qa_preparation_access WHERE ticket=? AND target=?",
                                            (job["id"], job.get("target"))).fetchone()
             auxiliary_login = self.store.vault.open(auxiliary["credential"]) if auxiliary else {}
-            redact = casefiles.Redactor([key, auxiliary_login.get("password"), auxiliary_login.get("username"), (access.get("auth") or {}).get("secret"),
+            model_secrets = []
+            for selected in [config, *(config.get("stageModels") or {}).values()]:
+                engine = selected.get("engine", "codex")
+                if engine in providers.SERVICES:
+                    model_secrets.append(self.store.model_key(selected.get("modelId"), engine, selected.get("baseUrl", "")) or providers.environment_key(engine))
+            redact = casefiles.Redactor([*model_secrets, auxiliary_login.get("password"), auxiliary_login.get("username"), (access.get("auth") or {}).get("secret"),
                                           *(account["password"] for account in accounts)])
             if accounts:
                 job["testAccounts"] = [
@@ -1504,18 +1555,6 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
             if runtime == "codex" and builtin_skill and self.review_supported and (not task or task["mode"] == "execute"):
                 execution_permissions = ["--approve-for-me"]
                 instructions += "\n若本单已选 pytest 节点因本机连接权限被阻塞，可仅针对该节点访问提交的测试环境发起标准权限评审。说明用例编号、测试目标及读写范围。评审拒绝即记录阻塞。"
-            model_args = ["--model", config["code"]] if config.get("code") else []
-            if runtime == "codex" and engine in providers.SERVICES:
-                section = f"model_providers.qa_{engine}."
-                for setting in (f'model_provider="qa_{engine}"', section + 'name=' + json.dumps(service["name"], ensure_ascii=False),
-                                section + 'base_url=' + json.dumps(service["responses"]),
-                                section + 'wire_api="responses"', section + 'env_key="QA_MODEL_ACCESS_KEY"',
-                                'shell_environment_policy.inherit="core"'):
-                    model_args.extend(["-c", setting])
-            if config.get("effort"):
-                model_args.extend(
-                    ["-c", "model_reasoning_effort=" + json.dumps(config["effort"])]
-                )
             if reply_review:
                 await invoke(
                     "读取 submission.json、inputs/product-replies/previous-questions.json、"
