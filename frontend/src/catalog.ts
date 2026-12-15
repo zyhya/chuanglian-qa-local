@@ -54,6 +54,8 @@ export type Entry = {
   effort?: string;
   modelId?: number;
   stageModels?: Record<string, number>;
+  stageCodes?: Record<string, string>;
+  stageEfforts?: Record<string, string>;
   engine?: Engine;
   baseUrl?: string;
   protocol?: ApiProtocol | "";
@@ -250,11 +252,14 @@ export function executionFor(catalog: Catalog, agentId?: number): Execution {
     engine: model.engine || "codex",
     ...(model.engine === "custom" ? {baseUrl: model.baseUrl, protocol: model.protocol} : {}),
     agentType: agent.agentType || "codex",
-    stageModels: Object.fromEntries(Object.entries(agent.stageModels || {}).flatMap(([stage, id]) => {
+    stageModels: { ...Object.fromEntries(Object.entries(agent.stageCodes || {}).map(([stage, code]) => [stage, {
+      modelId: model.id, modelName: model.name, code, effort: agent.stageEfforts?.[stage] ?? model.effort ?? "", engine: model.engine || "codex",
+      baseUrl: model.baseUrl, protocol: model.protocol
+    }])), ...Object.fromEntries(Object.entries(agent.stageModels || {}).flatMap(([stage, id]) => {
       const m = catalog.models.find(row => row.id === id && row.enabled);
       return m ? [[stage, { modelId: m.id, modelName: m.name, code: m.code || "", effort: m.effort || "",
         engine: m.engine || "codex", baseUrl: m.baseUrl, protocol: m.protocol }]] : [];
-    })),
+    })) },
     ...skillBinding(skill),
   };
 }

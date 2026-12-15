@@ -67,6 +67,8 @@ class Agent(Entry):
     skillId: int | None = Field(default=None, gt=0)
     isDefault: bool = False
     stageModels: dict[str, int] = Field(default_factory=dict)
+    stageCodes: dict[str, str] = Field(default_factory=dict)
+    stageEfforts: dict[str, Effort] = Field(default_factory=dict)
     instructions: Annotated[
         str, StringConstraints(strip_whitespace=True, max_length=2000)
     ] = ""
@@ -143,6 +145,10 @@ def initialize(db):
     migrate_stage_models = "stageModels" not in agent_columns
     if migrate_stage_models:
         db.execute("ALTER TABLE agents ADD COLUMN stageModels TEXT NOT NULL DEFAULT '{}'")
+    if "stageEfforts" not in agent_columns:
+        db.execute("ALTER TABLE agents ADD COLUMN stageEfforts TEXT NOT NULL DEFAULT '{}'")
+    if "stageCodes" not in agent_columns:
+        db.execute("ALTER TABLE agents ADD COLUMN stageCodes TEXT NOT NULL DEFAULT '{}'")
     if "skillId" not in agent_columns:
         db.execute("ALTER TABLE agents ADD COLUMN skillId INTEGER REFERENCES workflow_skills(id)")
     if "isDefault" not in agent_columns:
@@ -231,6 +237,8 @@ def entries(db, kinds=None):
     if "agents" in result:
         for agent in result["agents"]:
             agent["stageModels"] = json.loads(agent["stageModels"])
+            agent["stageCodes"] = json.loads(agent["stageCodes"])
+            agent["stageEfforts"] = json.loads(agent["stageEfforts"])
     if "models" in result:
         configured = set(map(tuple, db.execute("SELECT modelId,engine,baseUrl FROM model_keys")))
         for model in result["models"]:
@@ -301,6 +309,18 @@ def save_entry(db, kind, values, entry_id, *, agent_options=None):
         elif entry_id and values["enabled"]:
             values["isDefault"] = bool(db.execute("SELECT isDefault FROM agents WHERE id=?", (entry_id,)).fetchone()[0])
         from .stage_config import STAGES
+        import re
+        codes = values.get("stageCodes", {})
+        if any(stage not in STAGES or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", code)
+               for stage, code in codes.items()):
+            raise ValueError("请选择有效的阶段模型标识")
+        if set(codes) & set(values.get("stageModels", {})):
+            raise ValueError("同一阶段只能选择一个模型")
+        stage_efforts = values.get("stageEfforts", {})
+        if set(stage_efforts) - set(codes):
+            raise ValueError("请先选择阶段模型再设置推理强度")
+        values["stageEfforts"] = json.dumps(stage_efforts, ensure_ascii=False)
+        values["stageCodes"] = json.dumps(codes, ensure_ascii=False)
         stages = values.get("stageModels", {})
         if any(stage not in STAGES or type(model_id) is not int or model_id < 1
                for stage, model_id in stages.items()):
@@ -321,6 +341,10 @@ def save_entry(db, kind, values, entry_id, *, agent_options=None):
             raise ValueError("请选择已启用的模型")
         if agent_type not in providers.runtimes(model["engine"], model["protocol"]):
             raise ValueError("该模型与所选 Agent 不兼容")
+        if codes and model["engine"] == "zcode":
+            raise ValueError("ZCode 本机默认模型不支持指定阶段模型标识")
+        if "defect_analysis" in codes and "codex" not in providers.runtimes(model["engine"], model["protocol"]):
+            raise ValueError("缺陷代码分析需要支持 Codex Responses 的模型")
     if (
         kind == "models"
         and not values["enabled"]
@@ -365,6 +389,8 @@ def save_entry(db, kind, values, entry_id, *, agent_options=None):
     result = dict(row) | {"enabled": bool(row["enabled"])}
     if kind == "agents":
         result["stageModels"] = json.loads(result["stageModels"])
+        result["stageCodes"] = json.loads(result["stageCodes"])
+        result["stageEfforts"] = json.loads(result["stageEfforts"])
     return result
 
 
@@ -401,8 +427,12 @@ def select_execution(db, payload):
     if not agent:
         raise ValueError("请选择已启用并绑定可用模型的 Agent")
     selected = dict(agent)
-    stored_stages = db.execute("SELECT stageModels FROM agents WHERE id=?", (agent["agentId"],)).fetchone()
+    stored_stages = db.execute("SELECT stageModels,stageCodes,stageEfforts FROM agents WHERE id=?", (agent["agentId"],)).fetchone()
     selected["stageModels"] = {}
+    for stage, code in json.loads(stored_stages["stageCodes"]).items():
+        selected["stageModels"][stage] = {
+            key: selected[key] for key in ("modelId", "modelName", "code", "effort", "engine", "baseUrl", "protocol")
+        } | {"code": code, "effort": json.loads(stored_stages["stageEfforts"]).get(stage, selected["effort"])}
     for stage, model_id in json.loads(stored_stages[0]).items():
         model = db.execute("""SELECT id AS modelId,name AS modelName,code,effort,engine,baseUrl,protocol
                               FROM models WHERE id=? AND enabled=1 AND deleted=0""", (model_id,)).fetchone()

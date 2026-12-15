@@ -69,8 +69,71 @@ watch(models, options => {
 }, { immediate: true, flush: "sync" });
 const needsAgent = computed(() => props.kind === "agents" && (!agentType.value || !modelId.value));
 const stageModels = ref<Record<string, number>>({ ...props.entry?.stageModels });
+const stageCodes = ref<Record<string, string>>({ ...props.entry?.stageCodes });
+const stageEfforts = ref<Record<string, string>>({ ...props.entry?.stageEfforts });
+const discoveredModels = ref<string[]>([]);
+const discoveryState = ref<"idle" | "loading" | "ready" | "error">("idle");
+const discoveryError = ref("");
+const refreshModels = ref(0);
+const selectedExecutionModel = computed(() => models.value.find(model => model.id === modelId.value));
+watch([selectedExecutionModel, () => props.modelOptions, refreshModels], async ([model], _, cleanup) => {
+  discoveredModels.value = [];
+  discoveryError.value = "";
+  discoveryState.value = "idle";
+  if (!model || props.kind !== "agents") return;
+  const engine = model.engine || "codex";
+  if (!isApiProvider(engine)) {
+    discoveredModels.value = engine === "codex" ? [...(props.modelOptions || [])] : [];
+    if (!props.team) {
+      discoveredModels.value = [...new Set([...discoveredModels.value, ...props.catalog.models
+        .filter(item => item.enabled && (item.engine || "codex") === engine)
+        .map(item => item.code || "").filter(Boolean)])];
+    }
+    discoveryState.value = "ready";
+    return;
+  }
+  if (!props.team) {
+    discoveredModels.value = [...new Set(props.catalog.models.filter(item => item.enabled &&
+      (item.engine || "codex") === engine && (item.baseUrl || "") === (model.baseUrl || ""))
+      .map(item => item.code || "").filter(Boolean))];
+    discoveryState.value = "ready";
+    return;
+  }
+  const controller = new AbortController();
+  cleanup(() => controller.abort());
+  discoveryState.value = "loading";
+  try {
+    const result = await api("models/" + engine + "/options", "POST",
+      { modelId: model.id, ...(engine === "custom" ? { baseUrl: model.baseUrl } : {}) }, controller.signal);
+    if (controller.signal.aborted) return;
+    if (!result.configured) throw new Error("执行模型尚未配置服务商密钥");
+    if (result.manualEntryAllowed) throw new Error("该服务未提供模型列表，请在模型配置中维护可用模型");
+    discoveredModels.value = (result.models || []).map((item: { id: string }) => item.id);
+    discoveryState.value = "ready";
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    discoveryState.value = "error";
+    discoveryError.value = (error as Error).message;
+  }
+}, { immediate: true });
+function stageSelection(stage: string) {
+  return stageCodes.value[stage] ? "code:" + stageCodes.value[stage]
+    : stageModels.value[stage] ? "saved:" + stageModels.value[stage] : "";
+}
+function selectStage(stage: string, value: string) {
+  delete stageModels.value[stage];
+  delete stageCodes.value[stage];
+  delete stageEfforts.value[stage];
+  if (value.startsWith("code:")) stageCodes.value[stage] = value.slice(5);
+  if (value.startsWith("saved:")) stageModels.value[stage] = Number(value.slice(6));
+}
+function changeExecutionModel() {
+  stageModels.value = {};
+  stageCodes.value = {};
+  stageEfforts.value = {};
+}
 watch(agentType, (current, previous) => {
-  if (previous && current !== previous) stageModels.value = {};
+  if (previous && current !== previous) changeExecutionModel();
 });
 const selectedSkill = ref(agentSkill(props.catalog, props.entry)?.id);
 const isDefault = ref(!!props.entry?.isDefault), uploadingSkill = ref(false);
@@ -139,6 +202,8 @@ async function submit() {
               ...common,
               modelId: modelId.value,
               stageModels: Object.fromEntries(Object.entries(stageModels.value).filter(([, id]) => !!id)),
+              stageCodes: { ...stageCodes.value },
+              stageEfforts: { ...stageEfforts.value },
               agentType: agentType.value,
               skillId: selectedSkill.value, isDefault: enabled.value && isDefault.value,
               instructions: instructions.value.trim(),
@@ -286,7 +351,7 @@ async function submit() {
           <small v-else-if="agents.length" class="field-help">{{ hostedPreview ? "静态示例使用模拟 Agent。" : "已按当前部署机安装的 Agent 自动获取。" }}</small>
           <label class="field"
             >执行模型<b> *</b
-            ><select v-model="modelId" required :disabled="!models.length">
+            ><select v-model="modelId" required :disabled="!models.length" @change="changeExecutionModel">
               <option disabled :value="undefined">请选择模型</option>
               <option
                 v-for="m in models"
@@ -300,14 +365,29 @@ async function submit() {
           <small v-if="agentType && !models.length" class="field-help">请在模型配置中启用与该 Agent 兼容的模型。</small>
           <details class="field">
             <summary>分阶段模型配置</summary>
-            <small class="field-help">未选择时继承执行模型。缺陷代码分析需要支持 Codex Responses 的模型和 Codex CLI。</small>
+            <small class="field-help">模型列表来自当前执行模型的服务商，推理强度默认沿用执行模型配置。</small>
+            <small v-if="discoveryState === 'loading'" class="field-help">正在获取模型列表…</small>
+            <small v-else-if="discoveryState === 'error'" class="field-help">{{ discoveryError }}</small>
+            <small v-else-if="discoveryState === 'ready' && !discoveredModels.length" class="field-help">暂无可获取的模型列表，可继续使用继承或已保存的配置。</small>
+            <button v-if="selectedExecutionModel && isApiProvider(selectedExecutionModel.engine || 'codex')" type="button" class="inline-action" @click="refreshModels++">刷新模型列表</button>
             <label v-for="(label, stage) in stageModelLabels" :key="stage" class="field">
               {{ label }}
-              <select :value="stageModels[stage] || ''" @change="stageModels[stage] = Number(($event.target as HTMLSelectElement).value)">
+              <select :value="stageSelection(stage)" @change="selectStage(stage, ($event.target as HTMLSelectElement).value)">
                 <option value="">继承执行模型</option>
-                <option v-for="m in models.filter(item => item.enabled && (stage !== 'defect_analysis' || supportsAgent(item.engine || 'codex', 'codex', item.protocol)))" :key="m.id" :value="m.id">
-                  {{ m.name }} · {{ m.code || '本机默认' }} · {{ efforts[m.effort || ''] || '默认' }}
+                <option v-if="stageModels[stage]" :value="'saved:' + stageModels[stage]">
+                  已保存 · {{ catalog.models.find(item => item.id === stageModels[stage])?.name || stageModels[stage] }}
                 </option>
+                <option v-if="stageCodes[stage] && !discoveredModels.includes(stageCodes[stage])" :value="'code:' + stageCodes[stage]">
+                  {{ stageCodes[stage] }}（已保存）
+                </option>
+                <option v-for="model in discoveredModels.filter(item => stage !== 'defect_analysis' || !selectedExecutionModel ||
+                  supportsAgent(selectedExecutionModel.engine || 'codex', 'codex', selectedExecutionModel.protocol))"
+                  :key="model" :value="'code:' + model">{{ model }}</option>
+              </select>
+              <select v-if="stageCodes[stage] && selectedExecutionModel?.engine === 'codex'"
+                v-model="stageEfforts[stage]" aria-label="阶段推理强度">
+                <option :value="undefined">继承执行模型推理强度</option>
+                <option v-for="(label, value) in efforts" :key="value" :value="value">{{ label }}</option>
               </select>
             </label>
           </details>
