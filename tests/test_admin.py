@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 
 from backend.auth import COOKIE
+import backend.runner as runner_module
 from backend.runner import Runner
 from backend.store import Store
 
@@ -315,3 +316,60 @@ async def test_runner_uses_codex_current_catalog_and_model(tmp_path, monkeypatch
     )
     await runner.check()
     assert runner.info["modelOptions"] == ["custom-current"]
+
+
+@pytest.mark.anyio
+async def test_default_codex_model_follows_local_config(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv("CHUANGLIAN_CODEX_BIN", str(tmp_path / "no-cli"))
+    store = Store(tmp_path / "platform")
+    with closing(store.connect()) as db:
+        db.execute("UPDATE models SET code='old-model',effort='low' WHERE name='Codex 默认模型'")
+        db.commit()
+    (tmp_path / "config.toml").write_text(
+        'model = "deepseek-flash"\nmodel_provider = "deepseek"\nmodel_reasoning_effort = "high"\n'
+    )
+    runner = Runner(store)
+    await runner.check()
+    with closing(store.connect()) as db:
+        model = db.execute("SELECT code,effort,configRevision,verification FROM models WHERE name='Codex 默认模型'").fetchone()
+    assert model["code"] == "deepseek-flash" and model["effort"] == "high"
+    assert model["configRevision"] == 1 and model["verification"] == "已从本机 Codex 配置同步"
+
+    await runner.check()
+    with closing(store.connect()) as db:
+        assert db.execute("SELECT configRevision FROM models WHERE name='Codex 默认模型'").fetchone()[0] == 1
+
+    (tmp_path / "config.toml").write_text("not valid = [")
+    await runner.check()
+    with closing(store.connect()) as db:
+        model = db.execute("SELECT code,effort FROM models WHERE name='Codex 默认模型'").fetchone()
+    assert model["code"] == "deepseek-flash" and model["effort"] == "high"
+
+
+@pytest.mark.anyio
+async def test_codex_custom_provider_is_ready_with_configured_credentials(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    home = tmp_path / "codex"
+    home.mkdir()
+    fake = tmp_path / "codex-bin"
+    fake.write_text("#!/bin/sh\n")
+    fake.chmod(0o700)
+    monkeypatch.setenv("CHUANGLIAN_CODEX_BIN", str(fake))
+    (home / "config.toml").write_text(
+        'model = "deepseek-flash"\nmodel_provider = "deepseek"\n'
+        '[model_providers.deepseek]\nbase_url = "https://api.deepseek.com/"\n'
+        'experimental_bearer_token = "fixture-token"\n'
+    )
+
+    async def probe(binary, args, directory):
+        if binary == str(fake) and args == ["exec", "--help"]:
+            return 0, b"--approve-for-me"
+        return 1, b""
+
+    monkeypatch.setattr(runner_module, "cli_probe", probe)
+    runner = Runner(Store(tmp_path / "platform"))
+    await runner.check()
+    assert runner.info["engines"]["codex/codex"]["online"] is True
+    profile = next(item for item in runner.profile_statuses() if item["isDefault"])
+    assert profile["status"] == "ready" and profile["modelCode"] == "deepseek-flash"

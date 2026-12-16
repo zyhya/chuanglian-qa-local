@@ -430,6 +430,7 @@ async def test_status_lists_only_saved_profiles_and_checks_each_models_key(platf
 async def test_local_services_reflect_login_and_config_on_worker(platform, tmp_path, monkeypatch):
     client, _ = platform
     runner = client._transport.app.state.runner
+    runner.home = tmp_path / "codex-home"
     (await client.post("/api/auth/login", json={"username":"admin","password":"fixture-password"}, headers=HEADERS)).raise_for_status()
     route = "/api/runner?models=true"
     assert (await client.get(route)).json()["localServices"] is None

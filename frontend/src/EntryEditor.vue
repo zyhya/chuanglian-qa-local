@@ -396,7 +396,7 @@ async function submit() {
                 :key="m.id"
                 :value="m.id"
               >
-                {{ m.name }}{{ m.enabled ? "" : "（已停用）" }}
+                {{ m.name }}<template v-if="m.code"> · {{ m.code }}</template>{{ m.enabled ? "" : "（已停用）" }}
               </option>
             </select></label
           >

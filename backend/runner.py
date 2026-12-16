@@ -107,15 +107,19 @@ def visible_model_ids(catalog):
     return result
 
 
-def codex_model_options(home: Path):
-    """Read the model list used by the logged-in Codex CLI configuration."""
+def read_codex_config(home: Path):
     config_path = home / "config.toml"
     try:
         if config_path.stat().st_size > 1024 * 1024:
             raise ValueError("config too large")
-        config = tomllib.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, tomllib.TOMLDecodeError):
-        config = {}
+        return tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def codex_model_options(home: Path):
+    """Read the model list used by the logged-in Codex CLI configuration."""
+    config = read_codex_config(home) or {}
     current = config.get("model")
     current = current.strip() if isinstance(current, str) and current.strip() else ""
     provider = config.get("model_provider")
@@ -136,6 +140,60 @@ def codex_model_options(home: Path):
     if current and current not in options:
         options.insert(0, current)
     return options
+
+
+CODEX_EFFORTS = {"low", "medium", "high", "xhigh", "max", "ultra"}
+
+
+def sync_codex_default_model(store: Store, home: Path):
+    """Keep the built-in default model aligned with the local Codex selection."""
+    config = read_codex_config(home)
+    if config is None:
+        return
+    raw_model = config.get("model", "")
+    code = raw_model.strip() if isinstance(raw_model, str) else ""
+    if code and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", code):
+        return
+    raw_effort = config.get("model_reasoning_effort", "")
+    effort = raw_effort.strip() if isinstance(raw_effort, str) else ""
+    if effort not in CODEX_EFFORTS:
+        effort = ""
+    with closing(store.connect()) as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""SELECT id,code,effort FROM models
+            WHERE engine='codex' AND name='Codex 默认模型' AND deleted=0""").fetchone()
+        if not row or (row["code"] == code and row["effort"] == effort):
+            db.rollback()
+            return
+        db.execute("""UPDATE models SET code=?,effort=?,configRevision=configRevision+1,
+            verifiedAt=?,verification='已从本机 Codex 配置同步' WHERE id=?""",
+            (code, effort, now(), row["id"]))
+        db.commit()
+
+
+def codex_provider_configured(config):
+    """Check static authentication for a non-OpenAI Codex provider."""
+    if not isinstance(config, dict):
+        return False
+    provider = config.get("model_provider")
+    model = config.get("model")
+    providers = config.get("model_providers")
+    if not all(isinstance(value, str) and value.strip() for value in (provider, model)):
+        return False
+    settings = providers.get(provider) if isinstance(providers, dict) else None
+    if not isinstance(settings, dict):
+        return False
+    token = settings.get("experimental_bearer_token")
+    if isinstance(token, str) and token.strip():
+        return True
+    env_key = settings.get("env_key")
+    if isinstance(env_key, str) and env_key.strip() and os.environ.get(env_key.strip()):
+        return True
+    headers = settings.get("http_headers")
+    return isinstance(headers, dict) and any(
+        key.lower() in ("authorization", "x-api-key") and isinstance(value, str) and value.strip()
+        for key, value in headers.items()
+    )
 
 
 def collect(root: Path, project: str, suite: str, *, manual_smoke=None, regression_run=None):
@@ -434,7 +492,9 @@ class Runner:
             self.binary = codex_bin
             self.review_supported = None
         self.zcode = shutil.which(os.getenv("CHUANGLIAN_ZCODE_BIN", "zcode"))
+        codex_config = read_codex_config(self.home)
         self.info["modelOptions"] = codex_model_options(self.home)
+        sync_codex_default_model(self.store, self.home)
         codex_available = codex_ready = False
         codex_install = "请在执行机安装 Codex CLI"
         codex_note = codex_install
@@ -448,7 +508,11 @@ class Runner:
                 if codex_available:
                     rc, _ = await cli_probe(self.binary, ["login", "status"], self.store.directory)
                     codex_ready = rc == 0
-                    codex_note = "Codex CLI 已登录" if codex_ready else "请在测试机登录 Codex"
+                    provider_ready = not codex_ready and codex_provider_configured(codex_config)
+                    codex_ready = codex_ready or provider_ready
+                    codex_note = "Codex CLI 已登录" if codex_ready and not provider_ready else (
+                        "Codex CLI 已按本机模型服务配置准备" if codex_ready else
+                        "请在测试机登录 Codex 或配置模型服务凭据")
                 else:
                     codex_note = "Codex CLI 自检失败，请检查命令行版本"
         except (OSError, asyncio.TimeoutError):
