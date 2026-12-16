@@ -3,18 +3,23 @@ import { computed, ref, watch } from "vue";
 import { api } from "./api";
 import { reviewPreflightLabels, type ReviewPreflight } from "./tickets";
 
-const props = defineProps<{ ticketId: number; check: ReviewPreflight; personal?: boolean }>();
-const emit = defineEmits<{ refresh: [] }>();
+const props = defineProps<{ ticketId: number; check: ReviewPreflight; personal?: boolean; demo?: boolean }>();
+const emit = defineEmits<{ refresh: []; demoStart: [] }>();
 const confirmed = ref<number[]>([]);
 const busy = ref(false);
 const error = ref("");
 const canRetry = computed(() => props.check.state !== "checking" && !busy.value);
+const awaitingStart = computed(() => props.check.state === "awaiting_start");
 const labels = { passed: "已通过", manual: "待人工核验", failed: "未通过" };
 
 watch(() => props.check.revision, () => { confirmed.value = []; });
 
 async function retry() {
   if (!canRetry.value) return;
+  if (awaitingStart.value && props.demo) {
+    emit("demoStart");
+    return;
+  }
   busy.value = true;
   error.value = "";
   try {
@@ -37,10 +42,12 @@ async function retry() {
     <div class="ticket-card-head">
       <h2 id="review-preflight-title">{{ reviewPreflightLabels[check.state] }}</h2>
       <button v-if="check.state !== 'checking'" type="button" class="btn small primary" :disabled="!canRetry" @click="retry">
-        {{ confirmed.length ? "确认核验并重新检查" : "重新检查" }}
+        {{ awaitingStart ? "开始测试" : confirmed.length ? "确认核验并重新检查" : "重新检查" }}
       </button>
     </div>
-    <p class="muted" role="status">两轮用例评审已通过。执行前检查通过后，原批次将自动继续。</p>
+    <p class="muted" role="status">{{ awaitingStart
+      ? "用例已评审。开发交付并确认测试版本就绪后，点击「开始测试」进行检查、准备数据并执行。"
+      : "两轮用例评审已通过。执行前检查通过后，原批次将自动继续。" }}</p>
     <ul v-if="check.checks.length">
       <li v-for="(item, index) in check.checks" :key="item.id ?? index + '/check'">
         <strong>{{ item.name }}</strong>

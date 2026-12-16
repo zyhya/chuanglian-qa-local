@@ -46,7 +46,7 @@ import UsageDashboard from "./UsageDashboard.vue";
 import ProductLibrary from "./ProductLibrary.vue";
 import ProductDatasets from "./ProductDatasets.vue";
 import {renameRelease} from "./productCases";
-import { archiveDemo, changed, checkDemoCaseTypes, choices, demoAcceptance, primaryRef, seedLibrary } from "./quality";
+import { archiveDemo, changed, checkDemoCaseTypes, choices, demoAcceptance, demoAwaitingStart, primaryRef, seedLibrary, startReviewedDemo } from "./quality";
 import ProductVersions from "./ProductVersions.vue";
 import { api, hostedPreview } from "./api";
 import { useTeamChanges } from "./changes";
@@ -298,6 +298,13 @@ const detailRefresh = ref(0);
 function refreshTicketDetail() {
   if (demo.value) time.value = Date.now();
   else detailRefresh.value++;
+}
+function startDemoTicketTesting(ticket: Ticket) {
+  if (!demo.value || !demoAwaitingStart(ticket)) return;
+  startReviewedDemo(ticket);
+  time.value = Date.now();
+  listRefresh.value++;
+  notify(`${formatId(ticket.id)} 已开始测试`);
 }
 const team = computed(() => isLocal && !demo.value && canOpen(page.value) && !personalMenus.includes(page.value));
 const { ready, revisions, subscribedTicket } = useTeamChanges(team, selectedId);
@@ -574,6 +581,10 @@ function failed(e: unknown) {
 }
 function demoStageFor(row: TicketRow): StageSnapshot {
   const t = demoRecords.value.find(t => t.id === row.id);
+  if (t && demoAwaitingStart(t)) return {
+    stage: "用例已评审，待开始测试",
+    detail: "开发交付并确认测试版本就绪后，在提测详情点击开始测试。",
+  };
   if (t?.dataPreparation?.preparing) {
     const {ready: completed, blocked, preparing} = t.dataPreparation;
     const total = completed + blocked + preparing;
@@ -1593,7 +1604,7 @@ async function logout() {
             <button type="button" class="text-btn" aria-haspopup="dialog"
               :aria-label="'唤起小测 ' + ticket.title" @click.stop="chatTicket = ticket">唤起小测</button>
             <a v-if="ticket.reviewPreflightState && ticket.reviewPreflightState !== 'checking'" class="text-btn"
-              :href="`#${space}/${demoPersonal ? 'my-tickets' : 'tickets'}/${ticket.id}`" @click.stop>查看执行前检查</a>
+              :href="`#${space}/${demoPersonal ? 'my-tickets' : 'tickets'}/${ticket.id}`" @click.stop>{{ ticket.reviewPreflightState === 'awaiting_start' ? '开始测试' : '查看执行前检查' }}</a>
             <button v-if="!demoPersonal && !ticket.reviewPreflightState && !canStop(ticket) && ticket.status !== 'running' && ticket.status !== 'queued'"
               class="text-btn" :disabled="retrying.has(ticket.id) || stopping.has(ticket.id) || loading"
               :aria-label="'手动执行 ' + ticket.title" @click.stop="manualTicket = ticket">手动执行</button>
@@ -1606,7 +1617,8 @@ async function logout() {
         <TicketDetails v-if="selected && !form" :key="space+'-'+page+'-'+selected.id" :ticket="selected" :catalog="catalog" :revisions="revisions" :space="space" :section="ticketSection" :report-ref="reportRef"
           :execution-chat-allowed="demo || user?.role === 'superadmin'"
           :personal="demoPersonal ? { listHref: '#demo/my-tickets', backLabel: '我的提测', ticketHref: '#demo/my-tickets/' + selected.id, questionsOnly: false, fromInbox: false } : undefined"
-          @repeat="start(selected)" @refresh-ticket="refreshTicketDetail" @repository-saved="repositorySaved" />
+          @repeat="start(selected)" @refresh-ticket="refreshTicketDetail" @repository-saved="repositorySaved"
+          @start-demo="startDemoTicketTesting(selected)" />
         <TicketForm v-if="form && (demo || catalogReady)" :key="submissionDraftKey + '/' + resumeDraft + '/' + selectedDraftId"
           :space="space" :initial="initial" :draft-key="submissionDraftKey" :resume-draft="resumeDraft" :draft-id="selectedDraftId"
           :catalog="catalog" :runner-profiles="demo ? undefined : runner.profiles" :agent-options="workspaceCapabilities.agentOptions"

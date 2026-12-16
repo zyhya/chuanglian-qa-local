@@ -1,5 +1,5 @@
 import { canManuallyPass, caseResult, manualPassNote, type Case, type CaseBook, type DataRequirement, type ManualCaseTarget, type Outcome, type Review, type ReviewBook, type Run } from "./casework";
-import { demoAcceptance, demoManualPass, demoReview, editedDefinitions, frozenDemo, primaryRef, recordDemoReviewedCases, resumeTime, startReviewedDemo, storeDemoBatch, text, token } from "./quality";
+import { demoAcceptance, demoManualPass, demoReview, editedDefinitions, frozenDemo, primaryRef, recordDemoReviewedCases, resumeTime, startReviewedDemo, storeDemoBatch, text, token, waitForDemoStart } from "./quality";
 import { demoFailure } from "./demo";
 import { storeBlobs } from "./materials";
 import { formatId, type DataPreparationRow, type ExecutionOptions, type Ticket } from "./tickets";
@@ -45,7 +45,7 @@ function read(ticket: Ticket, now = Date.now()): Dossier {
       run.note = block || "需求答疑及两轮用例评审已完成。";
       save(ticket, data);
       if (!block && ticket.status === "blocked" && ticket.result?.awaitingQA) {
-        startReviewedDemo(ticket, run.updated);
+        waitForDemoStart(ticket, run.updated);
       }
     } else if (elapsed >= 1200 && run.status === "queued") {
       run.status = "running";

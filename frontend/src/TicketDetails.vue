@@ -49,7 +49,7 @@ const props = defineProps<{
   revisions: Record<string, string>;
   personal?: { listHref: string; backLabel: string; ticketHref: string; questionsOnly: boolean; fromInbox: boolean };
 }>();
-defineEmits<{ repeat: []; refreshTicket: []; repositorySaved: [update: RepositoryUpdate] }>();
+defineEmits<{ repeat: []; refreshTicket: []; repositorySaved: [update: RepositoryUpdate]; startDemo: [] }>();
 const statusTicket = computed(() => ({ ...props.ticket, status: props.ticket.executionStatus ?? props.ticket.status }));
 const batchReports = ref<BatchReport[]>([]);
 const batchReportError = ref("");
@@ -133,8 +133,10 @@ function href(k: TicketSection) {
         </a>
       </nav>
       <div :key="section" class="ticket-stack dossier-content">
-        <ReviewPreflightPanel v-if="space === 'team' && ticket.reviewPreflight" :ticket-id="ticket.id"
-          :check="ticket.reviewPreflight" :personal="!!personal" @refresh="$emit('refreshTicket')" />
+        <ReviewPreflightPanel v-if="(space === 'team' && ticket.reviewPreflight) || (space === 'demo' && ticket.reviewPreflightState === 'awaiting_start')"
+          :ticket-id="ticket.id" :demo="space === 'demo'"
+          :check="ticket.reviewPreflight ?? { state: 'awaiting_start', revision: 'demo', checks: [] }"
+          :personal="!!personal" @refresh="$emit('refreshTicket')" @demo-start="$emit('startDemo')" />
         <DataBudgetPanel v-if="(section === 'details' || section === 'cases' || personal?.fromInbox) && (space !== 'demo' || !!ticket.dataPreparation)"
           :ticket-id="ticket.id" :demo="space === 'demo'" :read-only="personal?.questionsOnly" />
         <DataPreparationPanel v-if="ticket.dataPreparation && (section === 'details' || section === 'cases' || personal?.fromInbox)"

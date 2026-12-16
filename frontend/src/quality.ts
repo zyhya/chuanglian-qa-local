@@ -149,6 +149,7 @@ type DemoTicket = {
   drafts: Record<string, Definition>;
   approvals: Record<string, { token: string; decision: string }>;
   resumeAt: number;
+  awaitingStart?: number;
   attempt: number;
   issues: Issue[];
   retests: Retest[];
@@ -433,10 +434,23 @@ export function resumeTime(t: Ticket) {
   const state = detail(t.id);
   return state.attempt === (t.retryAt ?? t.created) ? state.resumeAt : 0;
 }
+export function demoAwaitingStart(t: Ticket) {
+  void changed.value;
+  const state = detail(t.id);
+  return state.attempt === (t.retryAt ?? t.created) ? state.awaitingStart ?? 0 : 0;
+}
+export function waitForDemoStart(t: Ticket, reviewedAt = Date.now()) {
+  const d = detail(t.id);
+  d.attempt = t.retryAt ?? t.created;
+  d.resumeAt = 0;
+  d.awaitingStart = reviewedAt;
+  write(t.id, d);
+}
 export function startReviewedDemo(t: Ticket, reviewedAt = Date.now()) {
   const d = detail(t.id);
   d.attempt = t.retryAt ?? t.created;
   d.resumeAt = reviewedAt;
+  d.awaitingStart = 0;
   write(t.id, d);
 }
 export async function loadReview(space: Space, t: Ticket): Promise<ReviewBook> {

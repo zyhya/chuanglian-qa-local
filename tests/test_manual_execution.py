@@ -68,8 +68,13 @@ for name, data in [
     fake.chmod(0o700)
     runner.binary = str(fake)
     await runner.execute(*store.claim())
-    assert (await client.get(url)).json()["reviewPreflight"]["state"] == "checking"
+    waiting = (await client.get(url)).json()["reviewPreflight"]
+    assert waiting["state"] == "awaiting_start"
     assert store.claim() is None
+    started = await client.post(url + "/review-preflight", headers=HEADERS,
+                                json={"revision": waiting["revision"]})
+    started.raise_for_status()
+    assert (await client.get(url)).json()["reviewPreflight"]["state"] == "checking"
     with store.connect() as db:
         original = tuple(db.execute("SELECT status,updated,note FROM case_runs WHERE id=?", (batch,)).fetchone())
         version = db.execute("SELECT max(id) FROM requirement_reviews WHERE ticket_id=?", (tid,)).fetchone()[0]

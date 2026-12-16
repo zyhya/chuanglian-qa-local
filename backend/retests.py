@@ -290,6 +290,23 @@ def check_revision(issue, revision):
         raise ValueError("缺陷已更新，请刷新后重试")
 
 
+def active_blocks_retest(db, tid):
+    """Allow a fix retest beside main execution; serialize reviews, preparation and other retests."""
+    ticket = db.execute("SELECT status,dispatchPhase FROM tickets WHERE id=?", (tid,)).fetchone()
+    if not ticket:
+        raise KeyError(tid)
+    if ticket["status"] in ("queued", "running") and ticket["dispatchPhase"] != "execute":
+        return True
+    for row in db.execute("""SELECT mode,request_key FROM case_runs
+            WHERE ticket_id=? AND status IN ('queued','running')""", (tid,)):
+        if row["mode"] != "execute":
+            return True
+        key = row["request_key"] or ""
+        if key.startswith("prepare-only:") or key.startswith("retest-"):
+            return True
+    return False
+
+
 def change_issue(db, tid, iid, body, actor):
     issue = issue_row(db, tid, iid)
     check_revision(issue, body.revision)
@@ -418,7 +435,7 @@ def start(store, db, tid, iid, body, actor):
         "SELECT 1 FROM qa_issue_sources WHERE issue=?", (iid,)
     ).fetchone():
         raise ValueError("缺少关联的原失败用例，无法复测")
-    if q.active(db, tid):
+    if active_blocks_retest(db, tid):
         raise ValueError("本单已有任务，请等待完成")
     blocked = requirement_qa.execution_block(db, tid)
     if blocked:

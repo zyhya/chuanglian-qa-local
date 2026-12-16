@@ -440,6 +440,7 @@ async function newBug(runId: number, code: string) {
           </select></label
         >
         <p v-if="err" class="error" role="alert">{{ err }}</p>
+        <p class="muted">修复后即可发起复测，无需等待主测试全部结束。与主测试执行并行时，重叠的关联回归用例、独立数据准备批次或其他复测会自动排队；使用共享桌面时也会等待空闲。</p>
       </div>
       <footer class="modal-foot">
         <button

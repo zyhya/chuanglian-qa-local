@@ -726,9 +726,7 @@ function close() {
           <div class="field">
             <span>用例设计范围</span>
             <strong>全量用例</strong>
-            <small>{{ fields.suite === "smoke"
-              ? "先编写和评审冒烟用例。冒烟批次结束后，自动补齐并评审剩余用例。"
-              : "先完成全量用例设计和评审，再进入测试执行。" }}</small>
+            <small>先完成全量用例设计和两轮评审。评审通过后等待开发交付，再由你点击开始测试。</small>
           </div>
           <div class="form-grid">
           <label class="field">测试执行范围

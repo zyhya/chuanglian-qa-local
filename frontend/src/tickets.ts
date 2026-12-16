@@ -115,6 +115,7 @@ export type Result = {
 };
 export type Submitter = { id: number; username: string; displayName: string; enabled?: boolean; roleId?: number; roleName?: string; manageable?: boolean };
 export const reviewPreflightLabels = {
+  awaiting_start: "用例已评审，待开始测试",
   checking: "执行前检查中", manual: "待人工核验环境", failed: "执行前检查未通过",
 } as const;
 export type ReviewPreflightState = keyof typeof reviewPreflightLabels;
@@ -333,7 +334,6 @@ export function validateFields(source: unknown): Fields {
     owner: field("owner", "提测人", 64),
     submitterId: typeof raw.submitterId === "number" ? raw.submitterId : undefined,
     suite: raw.suite as Fields["suite"],
-    designScope: "full",
     kind: raw.kind as Fields["kind"],
     requirements: "",
     prototypeUrl: url("prototypeUrl", "原型地址", true),

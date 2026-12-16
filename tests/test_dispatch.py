@@ -3,6 +3,7 @@ import json
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from uuid import uuid4
 
 from backend import casefiles, dispatch, skill_library
@@ -152,3 +153,21 @@ def test_same_ticket_preparation_can_run_beside_disjoint_ui_execution(tmp_path, 
         data = next(job for job in jobs if job.batch == preparation[0])
         assert dispatch.conflict(execution, [data], []) == ("", None)
         assert dispatch.next_job(jobs, {execution.route}, {execution.engine}) == execution
+
+
+def test_bug_retest_runs_beside_main_execution_without_overlapping_regression_cases():
+    main = dispatch.Work(1, 0, "running", "execute", 1, "product:7", "", False,
+                         "codex/playwright", False, "playwright", case_ids=("C1", "C2"))
+    retest = dispatch.Work(1, 12, "queued", "execute", 2, "product:7", "", False,
+                           "codex/playwright", False, "playwright",
+                           request_key="retest-3-7", retest=True, case_ids=("C1",),
+                           regression_codes=())
+    assert dispatch.conflict(retest, [main], []) == ("", None)
+    assert dispatch.conflict(main, [retest], []) == ("", None)
+    # Extra regression suites that overlap cases still running in main execution must wait.
+    overlapping = replace(retest, regression_codes=("C2",))
+    assert dispatch.conflict(overlapping, [main], []) == ("等待本单当前批次结束", 1)
+    assert dispatch.conflict(main, [overlapping], []) == ("等待本单当前批次结束", 1)
+    # A second retest stays serialized, and a desktop retest yields to the shared desktop.
+    assert dispatch.conflict(replace(retest, batch=13), [retest], []) == ("等待本单当前批次结束", 1)
+    assert dispatch.conflict(replace(retest, desktop=True), [replace(main, desktop=True)], [])[0] == "等待测试机桌面"

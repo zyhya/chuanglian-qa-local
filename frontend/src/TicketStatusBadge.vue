@@ -36,7 +36,7 @@ const snapshot = computed(() => {
 <template>
   <a v-if="qaBadge && qaHref" :href="qaHref" class="badge" :class="qaBadge.tone" @click.stop><i />{{ qaBadge.label }}</a>
   <span v-else-if="qaBadge" class="badge" :class="qaBadge.tone"><i />{{ qaBadge.label }}</span>
-  <span v-else-if="reviewPreflight" class="badge" :class="reviewPreflight === 'checking' ? 'running' : 'blocked'">
+  <span v-else-if="reviewPreflight" class="badge" :class="reviewPreflight === 'checking' ? 'running' : reviewPreflight === 'awaiting_start' ? 'queued' : 'blocked'">
     <i />{{ reviewPreflightLabels[reviewPreflight] }}
   </span>
   <StageHint v-else-if="snapshot" :snapshot="snapshot" :tone="snapshot.tone" />

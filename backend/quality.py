@@ -863,7 +863,7 @@ def park(store, job, lease, root, rows, design_error=""):
                     reason = str(exc)
             elif not review_preflight.approved(db, job):
                 db.execute("UPDATE qa_review_context SET checkpoint=? WHERE ticket=?", (root.name, tid))
-                review_preflight.start(db, tid, root.name, job.get("reviewedBatch"))
+                review_preflight.wait_for_start(db, tid, root.name, job.get("reviewedBatch"))
                 return True
         if not reason:
             db.execute(
@@ -921,7 +921,7 @@ def handoff_reviewed_design(db, tid, batch_id):
     payload = json.loads(ticket["payload"])
     if payload.get("productId"):
         db.execute("UPDATE qa_review_context SET checkpoint=? WHERE ticket=?", (checkpoint, tid))
-        review_preflight.start(db, tid, checkpoint, batch_id)
+        review_preflight.wait_for_start(db, tid, checkpoint, batch_id)
         return
 
     moment = stamp()

@@ -7,7 +7,7 @@ import {
 } from "./tickets";
 import { executionFor, sampleNames, type Catalog } from "./catalog";
 
-import { resumeTime, demoDefinitions } from "./quality";
+import { resumeTime, demoAwaitingStart, demoDefinitions } from "./quality";
 import { demoDataPreparationTime, demoPreflightTime, demoSchedule, demoWait, type DemoJob } from "./demoQueue";
 import { demoCases, demoExecutionBlock, demoDesignRuns, demoPreparation, setDemoDesignStarts } from "./demoDossier";
 
@@ -211,6 +211,11 @@ export function newDemo(fields: Fields, id: number, now: number): Ticket {
 }
 export function advanceDemo(ticket: Ticket, now: number, reviewStart?: number, executionStart?: number, executionEnd?: number): Ticket {
   if (!ticket.simulation) return ticket;
+  const awaiting = ticket.qualityReview ? demoAwaitingStart(ticket) : 0;
+  if (awaiting) return {
+    ...ticket, status: "blocked", updated: awaiting, reviewPreflightState: "awaiting_start",
+    result: { note: "两轮用例评审已通过，等待开发交付并开始测试。", files: [], awaitingQA: true },
+  };
   const started = ticket.continuedAt ? ticket.continuedAt - (ticket.pausedElapsed ?? 0) : ticket.retryAt ?? ticket.created;
   if (ticket.sourceTicketId && ticket.regression) {
     const start = executionStart ?? started;
@@ -282,6 +287,7 @@ export function advanceDemoQueue(tickets: Ticket[], now: number, catalog: Catalo
   });
   const jobs: DemoJob[] = [];
   for (const t of simulations) {
+    if (t.qualityReview && demoAwaitingStart(t)) continue;
     const product = catalog.products.find(p => p.id === t.productId);
     const driver = t.execution?.pageDriver ?? catalog.skills.find(s => s.id === t.execution?.skillId)?.pageDriver;
     const desktop = driver !== "playwright";

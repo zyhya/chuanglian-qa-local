@@ -38,6 +38,10 @@ class Work:
     keyed: bool
     engine: str
     preparation_only: bool = False
+    request_key: str = ""
+    retest: bool = False
+    case_ids: tuple[str, ...] = ()
+    regression_codes: tuple[str, ...] = ()
 
 
 def queue(db):
@@ -55,6 +59,10 @@ def queue(db):
             p.executionGroup grp,coalesce(w.target->>'$.kind',t.payload->>'$.kind') kind,
             (SELECT definitions FROM case_runs WHERE id=w.batch) definitions,
             (SELECT request_key LIKE 'prepare-only:%' FROM case_runs WHERE id=w.batch) preparation_only,
+            (SELECT request_key FROM case_runs WHERE id=w.batch) request_key,
+            (SELECT items FROM qa_targets WHERE run=w.batch) target_items,
+            coalesce((SELECT json_group_array(json_extract(definition,'$.用例编号'))
+                FROM ticket_cases WHERE ticket_id=w.ticket),'[]') ticket_codes,
             w.target->'$.caseKinds' kinds,t.payload->>'$.prototypeUrl' prototype,
             t.payload->>'$.requirements' requirements,
             coalesce(t.payload->>'$.execution.pageDriver',s.pageDriver,'agent') driver,
@@ -70,6 +78,19 @@ def queue(db):
     jobs = []
     for r in rows:
         preparation_only = bool(r["preparation_only"])
+        request_key = r["request_key"] or ""
+        retest = request_key.startswith("retest-")
+        definitions = json.loads(r["definitions"] or "[]")
+        case_ids = tuple(sorted({
+            str(item.get("用例编号")) for item in definitions
+            if isinstance(item, dict) and item.get("用例编号")
+        })) if definitions else tuple(sorted(set(json.loads(r["ticket_codes"] or "[]"))))
+        regression_codes = tuple(sorted({
+            str(source.get("sourceCode"))
+            for item in json.loads(r["target_items"] or "[]") if isinstance(item, dict)
+            for source in item.get("sources", []) if isinstance(source, dict)
+            and source.get("kind") != "original" and source.get("sourceCode")
+        })) if retest else ()
         review = r["phase"] != "execute"
         interactive = bool(r["prototype"] or (r["requirements"] or "").startswith(("http://","https://"))
                            or r["requiresDesktop"])
@@ -84,7 +105,7 @@ def queue(db):
         jobs.append(Work(r["ticket"], r["batch"], r["status"], r["phase"], r["ready"],
                          f"product:{r['product']}" if r["product"] else f"project:{r['project']}",
                          r["grp"] or "", desktop, r["agent"]+"/"+r["engine"], bool(r["keyed"]), r["engine"],
-                         preparation_only))
+                         preparation_only, request_key, retest, case_ids, regression_codes))
     return jobs
 
 
@@ -92,15 +113,27 @@ def same_resource(a, b):
     return a.product == b.product or bool(a.group and a.group == b.group)
 
 
+def retest_parallel(a, b):
+    """A retest may overlap main execution only for cases outside the active scope."""
+    if a.phase != "execute" or b.phase != "execute" or a.retest == b.retest:
+        return False
+    retest, other = (a, b) if a.retest else (b, a)
+    return not (set(retest.regression_codes) & set(other.case_ids))
+
+
 def conflict(job, running, earlier):
     for other in running:
         if other.ticket == job.ticket:
             if job.phase == other.phase == "execute" and job.preparation_only != other.preparation_only:
                 continue
+            if retest_parallel(job, other):
+                continue
             return "等待本单当前批次结束", other.ticket
     if job.phase == "execute" and not job.preparation_only:
         for other in [*running, *earlier]:
             if other.phase == "execute" and not other.preparation_only and same_resource(job, other):
+                if retest_parallel(job, other):
+                    continue
                 if other.product != job.product:
                     return "等待共享执行组内的任务", other.ticket
                 return ("同产品有任务正在执行" if other.status == "running" else "等待前序产品任务"), other.ticket

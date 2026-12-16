@@ -8,6 +8,7 @@ from . import preflight, quality as q, requirement_qa, submitters
 
 CHECKING = "两轮用例评审已通过，开始执行前检查。"
 LABELS = {
+    "awaiting_start": "用例已评审，待开始测试",
     "checking": "执行前检查中",
     "manual": "待人工核验环境",
     "failed": "执行前检查未通过",
@@ -48,6 +49,19 @@ def start(db, tid, checkpoint, batch=None, *, fingerprint="", manual=()):
         fingerprint=excluded.fingerprint,manual=excluded.manual,started=NULL,worker=NULL,passed=NULL
     """, (tid, checkpoint, batch, revision, fingerprint, q.encode(list(manual))))
     save_status(db, tid, batch, revision, "checking", CHECKING, [])
+
+
+def wait_for_start(db, tid, checkpoint, batch=None):
+    """Keep reviewed cases available without touching the test environment."""
+    revision = uuid4().hex
+    db.execute("""
+        INSERT INTO review_preflights(ticket,checkpoint,batch,revision,fingerprint,manual)
+        VALUES(?,?,?,?, '', '[]') ON CONFLICT(ticket) DO UPDATE SET
+        checkpoint=excluded.checkpoint,batch=excluded.batch,revision=excluded.revision,
+        fingerprint='',manual='[]',started=NULL,worker=NULL,passed=NULL
+    """, (tid, checkpoint, batch, revision))
+    save_status(db, tid, batch, revision, "awaiting_start",
+                "两轮用例评审已通过，等待开发交付并开始测试。", [])
 
 
 def save_status(db, tid, batch, revision, state, note, checks):

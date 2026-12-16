@@ -628,6 +628,11 @@ async def test_product_reply_review_hands_off_to_primary_execution(platform, fir
     record_preflight(store, tid)
     assert store.finish(tid, lease, "passed", {"note": "评审通过"}, {})
     assert store.claim() is None
+    waiting = (await client.get(f"/api/tickets/{tid}")).json()["reviewPreflight"]
+    assert waiting["state"] == "awaiting_start" and not review_preflight.run_next(store, None)
+    started = await client.post(f"/api/tickets/{tid}/review-preflight", headers=HEADERS,
+                                json={"revision": waiting["revision"]})
+    assert started.status_code == 202
     calls = []
     def inspect(_, runner, body, *, manual_fingerprint):
         with quality.transaction(store) as db:

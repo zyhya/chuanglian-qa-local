@@ -73,13 +73,18 @@ def complete_review_preflight(store, runner, monkeypatch):
 
 async def run_with_preflight_pause(runner, job, monkeypatch, engines=None):
     """Exercise the real checkpoint handoff with an isolated probe result."""
-    from backend import quality
+    from backend import quality, review_preflight
     store, tid = runner.store, job[0]["id"]
     await runner.execute(*job)
     with quality.transaction(store) as db:
         ticket = quality.ticket_row(db, tid)
         assert ticket["status"] == "blocked"
         result = json.loads(ticket["result"])
+        check = result.get("reviewPreflight", {})
+        if check.get("state") == "awaiting_start":
+            review_preflight.retry(db, ticket, check["revision"], [])
+            ticket = quality.ticket_row(db, tid)
+            result = json.loads(ticket["result"])
         assert result.get("reviewPreflight", {}).get("state") == "checking", result
         assert {r["reviewSource"] for r in quality.review_rows(db, tid)} == {"two-rounds"}
     complete_review_preflight(store, runner, monkeypatch)

@@ -212,8 +212,11 @@ def tickets(store, page, size, search, status, reports, *, product_id=None, vers
             targets = casework.stop_targets(db, ids) if manage else {}
             for item in items:
                 if state := item.get("reviewPreflightState"):
+                    detail = ("用例已评审。开发交付后点击开始测试，通过检查再准备数据并执行。"
+                              if state == "awaiting_start" else
+                              "两轮用例评审已通过。执行前检查通过后将继续原批次。")
                     item["progress"] = {"stage": review_preflight.LABELS[state],
-                                        "detail": "两轮用例评审已通过。执行前检查通过后将继续原批次。"}
+                                        "detail": detail}
                 else:
                     item["progress"] = snapshots[item["id"]]
                 if manage:
