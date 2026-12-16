@@ -9,6 +9,7 @@ import shlex
 import shutil
 import sys
 import tempfile
+import tomllib
 from contextlib import ExitStack, closing, suppress
 from dataclasses import replace
 from pathlib import Path
@@ -90,6 +91,51 @@ def read_json(root, path):
         except (OSError, ValueError):
             pass
     return {}
+
+
+def visible_model_ids(catalog):
+    models = catalog.get("models") if isinstance(catalog, dict) else None
+    if not isinstance(models, list):
+        return []
+    result = []
+    for model in models:
+        if not isinstance(model, dict) or model.get("visibility") != "list":
+            continue
+        slug = model.get("slug")
+        if isinstance(slug, str) and slug.strip() and slug.strip() not in result:
+            result.append(slug.strip())
+    return result
+
+
+def codex_model_options(home: Path):
+    """Read the model list used by the logged-in Codex CLI configuration."""
+    config_path = home / "config.toml"
+    try:
+        if config_path.stat().st_size > 1024 * 1024:
+            raise ValueError("config too large")
+        config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, tomllib.TOMLDecodeError):
+        config = {}
+    current = config.get("model")
+    current = current.strip() if isinstance(current, str) and current.strip() else ""
+    provider = config.get("model_provider")
+    provider = provider.strip() if isinstance(provider, str) and provider.strip() else "openai"
+    options = []
+    catalog_path = config.get("model_catalog_json")
+    if isinstance(catalog_path, str) and catalog_path.strip():
+        path = Path(catalog_path.strip()).expanduser()
+        if not path.is_absolute():
+            path = home / path
+        try:
+            if path.stat().st_size <= 64 * 1024 * 1024:
+                options = visible_model_ids(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            pass
+    if not options and provider == "openai":
+        options = visible_model_ids(read_json(home, home / "models_cache.json"))
+    if current and current not in options:
+        options.insert(0, current)
+    return options
 
 
 def collect(root: Path, project: str, suite: str, *, manual_smoke=None, regression_run=None):
@@ -388,20 +434,7 @@ class Runner:
             self.binary = codex_bin
             self.review_supported = None
         self.zcode = shutil.which(os.getenv("CHUANGLIAN_ZCODE_BIN", "zcode"))
-        cache = read_json(self.home, self.home / "models_cache.json")
-        models = cache.get("models") if isinstance(cache, dict) else None
-        self.info["modelOptions"] = (
-            [
-                model["slug"]
-                for model in models or []
-                if isinstance(model, dict)
-                and model.get("visibility") == "list"
-                and isinstance(model.get("slug"), str)
-                and model["slug"]
-            ]
-            if isinstance(models, list)
-            else []
-        )
+        self.info["modelOptions"] = codex_model_options(self.home)
         codex_available = codex_ready = False
         codex_install = "请在执行机安装 Codex CLI"
         codex_note = codex_install

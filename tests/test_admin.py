@@ -285,3 +285,33 @@ async def test_runner_suggests_only_visible_model_ids(tmp_path, monkeypatch):
     runner = Runner(Store(tmp_path / "platform"))
     await runner.check()
     assert runner.info["modelOptions"] == ["listed-model"]
+
+
+@pytest.mark.anyio
+async def test_runner_uses_codex_current_catalog_and_model(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setenv("CHUANGLIAN_CODEX_BIN", str(tmp_path / "no-cli"))
+    (tmp_path / "models_cache.json").write_text(json.dumps({"models": [
+        {"slug": "stale-openai-model", "visibility": "list"},
+    ]}))
+    (tmp_path / "models.json").write_text(json.dumps({"models": [
+        {"slug": "deepseek-flash", "visibility": "list"},
+        {"slug": "deepseek-v4-pro", "visibility": "list"},
+        {"slug": "hidden-model", "visibility": "hide"},
+    ]}))
+    catalog_path = (tmp_path / "models.json").as_posix()
+    (tmp_path / "config.toml").write_text(
+        'model = "deepseek-flash"\nmodel_provider = "deepseek"\n'
+        f'model_catalog_json = "{catalog_path}"\n'
+        '[model_providers.deepseek]\nname = "deepseek"\nbase_url = "https://api.deepseek.com/"\n'
+    )
+    runner = Runner(Store(tmp_path / "platform"))
+    await runner.check()
+    assert runner.info["modelOptions"] == ["deepseek-flash", "deepseek-v4-pro"]
+
+    (tmp_path / "config.toml").write_text(
+        'model = "custom-current"\nmodel_provider = "custom"\n'
+        'model_catalog_json = "missing.json"\n'
+    )
+    await runner.check()
+    assert runner.info["modelOptions"] == ["custom-current"]
