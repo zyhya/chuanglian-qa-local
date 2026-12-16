@@ -50,8 +50,10 @@ class Guard:
         self.max_tools = stage_config._integer('CHUANGLIAN_MAX_TOOLS', 200)
         self.last_progress = time.monotonic()
         self.started = self.last_progress
-        self.unknown_seconds = stage_config._integer('CHUANGLIAN_UNKNOWN_SECONDS', 600)
-        self.unknown_tools = stage_config._integer('CHUANGLIAN_UNKNOWN_TOOLS', 80)
+        # Token reporting is optional for some gateways and local providers.
+        # Unknown usage does not pause by default; operators can opt back in.
+        self.unknown_seconds = stage_config._integer('CHUANGLIAN_UNKNOWN_SECONDS', 0)
+        self.unknown_tools = stage_config._integer('CHUANGLIAN_UNKNOWN_TOOLS', 0)
         self.files = self.snapshot()
         self.tools = self.repeats = 0
         self.failure = None

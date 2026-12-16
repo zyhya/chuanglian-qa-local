@@ -124,12 +124,18 @@ def test_independent_coverage_and_helpers(monkeypatch):
     assert qa_runtime.check_record('test', 'courses', {'id': 1}, {'state': 'ok'})['matches'] == 1
 
 
-def test_unknown_usage_limits_and_memory_budget(tmp_path, monkeypatch):
+def test_unknown_usage_is_not_blocked_by_default_but_explicit_limits_still_work(tmp_path, monkeypatch):
     import sqlite3
     store = Store(tmp_path)
     monkeypatch.setattr(store, 'connect', lambda: (_ for _ in ()).throw(sqlite3.OperationalError()))
     monkeypatch.setenv('CHUANGLIAN_TICKET_TOKEN_BUDGET', '15')
     args = (store, 1, 1, stage_config.get('smoke'), tmp_path, {})
+    guard = execution_guard.Guard(*args)
+    guard.started -= 601
+    guard.tools = 80
+    guard.check()
+    monkeypatch.setenv('CHUANGLIAN_UNKNOWN_SECONDS', '600')
+    monkeypatch.setenv('CHUANGLIAN_UNKNOWN_TOOLS', '80')
     guard = execution_guard.Guard(*args)
     guard.started -= 601
     with pytest.raises(execution_guard.Paused, match='600 秒'):
