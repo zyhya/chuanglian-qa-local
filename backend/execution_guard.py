@@ -62,9 +62,16 @@ class Guard:
         self.completed = False
         self.ledger = ledger if ledger is not None else {}
         self.stage = policy.stage
+        self.token_guard = stage_config._integer('CHUANGLIAN_TOKEN_GUARD', 0) != 0
         self.cache_percent = stage_config._integer('CHUANGLIAN_CACHED_INPUT_BUDGET_PERCENT', 0)
         if self.cache_percent > 100:
             raise ValueError('CHUANGLIAN_CACHED_INPUT_BUDGET_PERCENT 必须在 0 到 100 之间')
+        if not self.token_guard:
+            # Keep raw usage for visibility, but skip budget arithmetic and enforcement.
+            self.forecast = None
+            self.stage_limit = 0
+            self.limits = []
+            return
         history = []
         try:
             with closing(store.connect()) as db:
@@ -112,14 +119,20 @@ class Guard:
 
     @property
     def budget_used(self):
+        if not self.token_guard:
+            return None
         return budget_tokens(self.current, self.cache_percent)
 
     @property
     def budget_exceeded(self):
+        if not self.token_guard:
+            return None
         measured = self.budget_used
         return None if measured is None else any(limit and used + measured >= limit for _, used, limit in self.limits)
 
     def account(self):
+        if not self.token_guard:
+            return
         for key in ('ticket', self.stage):
             self.ledger[key] += self.budget_used or 0
 

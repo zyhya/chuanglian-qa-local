@@ -9,6 +9,7 @@ from backend.store import Store
 
 
 def test_ticket_and_stage_limits_survive_resume(tmp_path, monkeypatch):
+    monkeypatch.setenv('CHUANGLIAN_TOKEN_GUARD', '1')
     store = Store(tmp_path)
     ident = stage_audit.begin(store, ticket_id=5, batch_id=1, lease='a', stage='smoke')
     stage_audit.finish(store, ident, result='blocked', usage={'input_tokens': 7, 'output_tokens': 3})
@@ -25,6 +26,7 @@ def test_ticket_and_stage_limits_survive_resume(tmp_path, monkeypatch):
 
 @pytest.mark.anyio
 async def test_stream_stops_at_call_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv('CHUANGLIAN_TOKEN_GUARD', '1')
     monkeypatch.setenv('CHUANGLIAN_CALL_TOKEN_BUDGET', '8')
     guard = execution_guard.Guard(Store(tmp_path), 1, 0, stage_config.get('smoke'), tmp_path)
     reader = asyncio.StreamReader()
@@ -37,6 +39,7 @@ async def test_stream_stops_at_call_limit(tmp_path, monkeypatch):
 
 @pytest.mark.anyio
 async def test_cli_final_usage_preserves_completed_turn(tmp_path, monkeypatch):
+    monkeypatch.setenv('CHUANGLIAN_TOKEN_GUARD', '1')
     monkeypatch.setenv('CHUANGLIAN_CALL_TOKEN_BUDGET', '10')
     guard = execution_guard.Guard(Store(tmp_path), 1, 0, stage_config.get('smoke'), tmp_path)
     reader = asyncio.StreamReader()
@@ -53,6 +56,7 @@ async def test_cli_final_usage_preserves_completed_turn(tmp_path, monkeypatch):
 
 
 def test_budget_scales_to_scope_and_checks_similar_group_before_calling(tmp_path, monkeypatch):
+    monkeypatch.setenv('CHUANGLIAN_TOKEN_GUARD', '1')
     store = Store(tmp_path)
     policy = stage_config.get('regression')
     history = stage_audit.begin(store, ticket_id=5, batch_id=1, lease='a', stage='regression',
@@ -144,7 +148,18 @@ def test_unknown_usage_is_not_blocked_by_default_but_explicit_limits_still_work(
     guard.tools = 80
     with pytest.raises(execution_guard.Paused, match='80 次'):
         guard.check()
-    guard.event({'usage': {'total_tokens': 15}})
-    guard.account()
+    monkeypatch.setenv('CHUANGLIAN_TOKEN_GUARD', '1')
     with pytest.raises(execution_guard.Paused, match='工单'):
-        execution_guard.Guard(*args).check()
+        execution_guard.Guard(store, 1, 1, stage_config.get('smoke'), tmp_path,
+                              {'ticket': 15, 'smoke': 15}).check()
+
+
+def test_token_guard_is_off_by_default_but_raw_usage_remains_visible(tmp_path, monkeypatch):
+    monkeypatch.delenv('CHUANGLIAN_TOKEN_GUARD', raising=False)
+    monkeypatch.setenv('CHUANGLIAN_CALL_TOKEN_BUDGET', '1')
+    guard = execution_guard.Guard(Store(tmp_path), 1, 0, stage_config.get('smoke'), tmp_path)
+    guard.event({'type': 'turn.completed', 'usage': {'input_tokens': 1000, 'output_tokens': 500}})
+    guard.check_start()
+    guard.check()
+    assert guard.current['status'] == 'reported' and guard.current['total_tokens'] == 1500
+    assert guard.limits == [] and guard.budget_used is None and guard.budget_exceeded is None
