@@ -63,8 +63,22 @@ def setup(db):
     quality.setup(db)
 
 
-def batch_summary(row):
-    return {
+def batch_numbers(db, ticket_id):
+    return {row["id"]: index for index, row in enumerate(
+        db.execute("SELECT id FROM case_runs WHERE ticket_id=? ORDER BY id", (ticket_id,)), 1
+    )}
+
+
+def batch_number(db, ticket_id, batch_id):
+    if not batch_id:
+        return 0
+    return db.execute(
+        "SELECT count(*) FROM case_runs WHERE ticket_id=? AND id<=?", (ticket_id, batch_id)
+    ).fetchone()[0]
+
+
+def batch_summary(row, number=None):
+    result = {
         "id": row["id"],
         "mode": row["mode"],
         "preparationOnly": row["request_key"].startswith("prepare-only:"),
@@ -75,6 +89,9 @@ def batch_summary(row):
         "note": row["note"],
         "outcomes": json.loads(row["outcomes"]),
     }
+    if number is not None:
+        result["number"] = number
+    return result
 
 
 def stop_targets(db, ticket_ids):
@@ -110,8 +127,9 @@ def activity(db, ticket_id):
     ).fetchone()
     if not ticket:
         raise KeyError(ticket_id)
+    numbers = batch_numbers(db, ticket_id)
     runs = [
-        batch_summary(r)
+        batch_summary(r, numbers.get(r["id"]))
         for r in db.execute(
             """SELECT id,request_key,mode,status,selection,outcomes,created,updated,note FROM case_runs
            WHERE ticket_id=? AND status IN ('queued','running') AND id NOT IN (SELECT run FROM qa_targets) ORDER BY id DESC""",
@@ -314,25 +332,26 @@ def dossier(store, ticket_id):
                 marks.append({"actor": decision["actor"], "at": decision["recorded"], "remark": decision["remark"]})
             if marks:
                 case["manualPass"] = marks
+        numbers = batch_numbers(db, ticket_id)
         return {
             "cases": cases,
             "activity": activity(db, ticket_id),
             "defects": [
-                {"batch": r["batch"], "record": json.loads(r["record"])}
+                {"batch": r["batch"], "number": numbers.get(r["batch"]), "record": json.loads(r["record"])}
                 for r in db.execute(
                     "SELECT * FROM ticket_defects WHERE ticket_id=? ORDER BY batch DESC, rowid",
                     (ticket_id,),
                 )
             ],
             "runs": [
-                batch_summary(r)
+                batch_summary(r, numbers.get(r["id"]))
                 for r in db.execute(
                     "SELECT * FROM case_runs WHERE ticket_id=? ORDER BY id DESC",
                     (ticket_id,),
                 )
             ],
             "assets": [
-                dict(r)
+                dict(r) | {"number": numbers.get(r["batch"])}
                 for r in db.execute(
                     "SELECT batch,kind FROM case_assets WHERE ticket_id=? ORDER BY batch DESC,kind",
                     (ticket_id,),
@@ -380,7 +399,7 @@ def enqueue(store, ticket_id, request_key, mode, ids, stamp, *, review_submitter
                 json.loads(previous["selection"])
             ) != set(ids):
                 raise ValueError("本次请求标识已用于其他执行范围")
-            return batch_summary(previous)
+            return batch_summary(previous, batch_number(db, ticket_id, previous["id"]))
         if review_submitter is not None and "tickets" not in permissions:
             pending = requirement_qa.list_states(db, [ticket_id]).get(ticket_id, {})
             if not pending.get("reviewPending"):
@@ -442,7 +461,7 @@ def enqueue(store, ticket_id, request_key, mode, ids, stamp, *, review_submitter
         if review_submitter is not None:
             requirement_qa.submit_text_replies(db, ticket_id, stamp)
         db.commit()
-        return batch_summary(row)
+        return batch_summary(row, batch_number(db, ticket_id, row["id"]))
 
 
 def enqueue_data_followup(db, ticket_id, batch_id, codes, stamp):

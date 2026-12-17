@@ -172,8 +172,8 @@ const infoFields: Record<string, string> = {
 const editable = { title: "缺陷标题", ...infoFields };
 const date = (n: number) =>
   new Date(n).toLocaleString("zh-CN", { hour12: false });
-const batch = (n: number) =>
-  n > 0 ? "用例批次 #" + n : n < 0 ? "第 " + -n + " 次提测" : "本轮提测";
+const batch = (n: number, number?: number) =>
+  n > 0 ? "第 " + (number ?? n) + " 批" : n < 0 ? "第 " + -n + " 次提测" : "本轮提测";
 const env = (i: Issue) =>
   i.record.environments
     ?.map((e: any) =>
@@ -473,7 +473,7 @@ async function download(xlsx: boolean) {
           :key="a.batch + a.kind"
           :href="base + 'files/' + a.batch + '/' + a.kind"
           download
-          >{{ batch(a.batch) }} ·
+          >{{ batch(a.batch, a.number) }} ·
           {{ a.kind === "defects" ? "原始缺陷 Excel" : "证据包" }}</a
         >
       </details>
@@ -735,7 +735,7 @@ async function download(xlsx: boolean) {
             :href="base + 'files/' + a.batch + '/evidence'"
             download
           >
-            <Download :size="15" />{{ batch(a.batch) }} · 下载证据包
+            <Download :size="15" />{{ batch(a.batch, a.number) }} · 下载证据包
           </a>
         </DefectEvidence>
         <template v-if="mode === 'confirm'">
@@ -772,9 +772,8 @@ async function download(xlsx: boolean) {
             </summary>
             <div v-for="g in r.groups" :key="g.run" class="defect-run">
               <b
-                >{{ g.target.product }} · {{ g.target.version }} · 用例批次 #{{
-                  g.run
-                }}</b
+                >{{ g.target.product }} · {{ g.target.version }} · 第
+                {{ g.number ?? g.run }} 批</b
               >
               <p v-for="a in g.items" :key="a.code">
                 {{ a.code }} · {{ a.title }} · {{ a.status }}

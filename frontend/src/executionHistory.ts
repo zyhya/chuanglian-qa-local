@@ -1,8 +1,8 @@
 import type { Result, RunEvent, Status, Ticket } from "./tickets";
 
-export type BatchHistory = { id: number; mode: "design" | "execute"; created: number; updated: number; status: Status };
+export type BatchHistory = { id: number; number?: number; mode: "design" | "execute"; created: number; updated: number; status: Status };
 export type AttemptHistory = { number: number; status: Status; result?: Result | null };
-type LogGroup = { key: string; title: string; at: number; events: RunEvent[]; status?: Status };
+type LogGroup = { key: string; title: string; at: number; events: RunEvent[]; status?: Status; systemId?: number };
 
 export function groupExecutionHistory(ticket: Ticket, batches: BatchHistory[], attempts: AttemptHistory[]) {
   const groups = new Map<string, LogGroup>();
@@ -16,10 +16,13 @@ export function groupExecutionHistory(ticket: Ticket, batches: BatchHistory[], a
   }
 
   const archived = new Map(attempts.map(a => [a.number, a]));
+  const batchNumbers = new Map([...batches].sort((a, b) => a.id - b.id).map((batch, index) => [batch.id, batch.number ?? index + 1]));
   const batchBoundaries = new Map<number, Set<number>>();
   for (const batch of batches) {
     const label = batch.mode === "design" ? "生成用例" : "执行用例";
-    group("batch-" + batch.id, `用例批次 #${batch.id} · ${label}`, batch.created).status = batch.status;
+    const row = group("batch-" + batch.id, `第 ${batchNumbers.get(batch.id)} 批 · ${label}`, batch.created);
+    row.status = batch.status;
+    row.systemId = batch.id;
     for (const at of [batch.created, batch.updated]) {
       const ids = batchBoundaries.get(at) ?? new Set<number>();
       ids.add(batch.id);
@@ -31,7 +34,17 @@ export function groupExecutionHistory(ticket: Ticket, batches: BatchHistory[], a
   let primaryFinished = false;
   let seenDemoStart = false;
   for (const event of ticket.events) {
-    const retry = /^第\s*(\d+)\s*次提测(?:已重新排队|继续执行(?: · 接续评审批次 #\d+)?)$/.exec(event.text);
+    const shown = event.text
+      .replace(/^(用例设计|选定用例(?:执行)?|生成用例)\s*#(\d+)\s*·/, (_, label, id) => {
+        const number = batchNumbers.get(Number(id));
+        return `${label} · ${number ? `第 ${number} 批` : `历史记录 #${id}`}`;
+      })
+      .replace(/接续评审批次 #(\d+)/g, (_, id) => {
+        const number = batchNumbers.get(Number(id));
+        return number ? `接续第 ${number} 批` : `接续历史批次 #${id}`;
+      });
+    const shownEvent = shown === event.text ? event : { ...event, text: shown };
+    const retry = /^第\s*(\d+)\s*次提测(?:已重新排队|继续执行(?: · (?:接续评审批次 #\d+|接续第 \d+ 批))?)$/.exec(event.text);
     if (retry) {
       attempt = Number(retry[1]);
       primaryFinished = false;
@@ -53,12 +66,15 @@ export function groupExecutionHistory(ticket: Ticket, batches: BatchHistory[], a
       if (ids?.size === 1) batchId = [...ids][0];
     }
     if (batchId > 0) {
-      group("batch-" + batchId, "用例批次 #" + batchId, event.at).events.push(event);
+      const number = batchNumbers.get(batchId);
+      const row = group("batch-" + batchId, number ? `第 ${number} 批` : `历史批次 #${batchId}`, event.at);
+      row.systemId = batchId;
+      row.events.push(shownEvent);
     } else if (outsideRun || (primaryFinished && !event.workflow)) {
-      group("notes", "提测单补充记录", event.at).events.push(event);
+      group("notes", "提测单补充记录", event.at).events.push(shownEvent);
     } else {
       const row = group("attempt-" + attempt, `第 ${attempt} 次提测`, event.at);
-      row.events.push(event);
+      row.events.push(shownEvent);
       const archive = archived.get(attempt);
       row.status = archive?.status;
       const result = archive ? archive.result : ticket.result;

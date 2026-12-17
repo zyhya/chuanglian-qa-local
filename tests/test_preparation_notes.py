@@ -262,7 +262,7 @@ async def test_batch_reports_live_preparation_progress(platform):
     })
     assert list_progress() == {
         "stage": "测试数据准备", "summary": "已就绪 1/2 条",
-        "detail": f"选定用例 · 批次 #{batch} · 已就绪 1/2 条。本批仅准备数据。",
+        "detail": "选定用例 · 第 1 批 · 已就绪 1/2 条。本批仅准备数据。",
         "metric": {"completed": 1, "total": 2, "unit": "条"},
     }
     with quality.transaction(store) as db:

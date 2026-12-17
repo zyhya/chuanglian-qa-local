@@ -236,7 +236,7 @@ async function resume() {
       reviewRequest ||= uuid();
       const run = await api(base.value + "/submit-review", "POST", {requestId: reviewRequest});
       reviewRequest = "";
-      notice.value = `已提交评审，批次 #${run.id}。`;
+      notice.value = `已提交评审，第 ${run.number ?? run.id} 批。`;
     }
     replyFeedback.value = undefined;
     await refreshTicketAndReplies();

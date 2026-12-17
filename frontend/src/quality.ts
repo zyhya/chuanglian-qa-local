@@ -91,6 +91,7 @@ export type Retest = {
   overall: string;
   groups: {
     run: number;
+    number?: number;
     target: Target;
     items: {
       code: string;
@@ -103,7 +104,7 @@ export type Retest = {
   }[];
 };
 export type IssueBook = {
-  defectAssets?: { batch: number; kind: string; ref: string }[];
+  defectAssets?: { batch: number; number?: number; kind: string; ref: string }[];
   issues: Issue[];
   retests: Retest[];
   reports: { ref: string; label: string }[];

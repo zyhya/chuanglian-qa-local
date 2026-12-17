@@ -148,6 +148,9 @@ def list_snapshots(db, ticket_ids, *, runs=None, include_internal_notes=True):
                    CASE WHEN instr(t.result->>'$.note','本次仅完成冒烟阶段。') > 0 THEN 'smoke' END) END result_suite,
                j.batch=0 AND t.files->>'$.html' IS NOT NULL has_report,
                substr(coalesce(r.note,t.result->>'$.note',''),1,220) note
+               ,CASE WHEN r.id IS NOT NULL THEN
+                    (SELECT count(*) FROM case_runs x WHERE x.ticket_id=t.id AND x.id<=r.id)
+                    ELSE 0 END batch_number
         FROM jobs j JOIN tickets t ON t.id=j.ticket
         LEFT JOIN case_runs r ON r.id=j.batch AND r.ticket_id=t.id
         LEFT JOIN execution_workspaces w ON w.ticket=t.id AND w.ref='b'||j.batch AND r.status='running'
@@ -166,8 +169,9 @@ def counted_progress(total, passed, failed):
 
 def describe_snapshot(row, *, runs=None, include_internal_notes=True):
     status = row["status"]
+    detail_number = row["batch_number"] if "batch_number" in row.keys() and row["batch_number"] else row["batch"]
     scope = "本次提测" if not row["batch"] else (
-        ("用例设计" if row["mode"] == "design" else "选定用例") + f" · 批次 #{row['batch']}"
+        ("用例设计" if row["mode"] == "design" else "选定用例") + f" · 第 {detail_number} 批"
     )
     live = status == "running"
     if status == "queued":

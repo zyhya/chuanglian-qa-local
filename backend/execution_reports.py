@@ -301,7 +301,8 @@ def selected_reports(store, db, tid, batch=None):
                 if kind not in paths and (path := local_file(folder, folder / name)):
                     paths[kind] = path
         counts = tally(len(json.loads(row["selection"])), json.loads(row["outcomes"]))
-        yield BatchReport(f"b{bid}", f"用例批次 #{bid}", row["status"], row["updated"],
+        number = db.execute("SELECT count(*) FROM case_runs WHERE ticket_id=? AND id<=?", (tid, bid)).fetchone()[0]
+        yield BatchReport(f"b{bid}", f"第 {number} 批 · 执行用例", row["status"], row["updated"],
                           row["note"], counts, run_id, paths, folder)
 
 

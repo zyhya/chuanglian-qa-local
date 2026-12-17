@@ -1014,7 +1014,7 @@ async function retryTicket(mode: ExecutionMode, target: string, requestId: strin
           continuedAt: mode === "continue" ? stamp : undefined,
           pausedElapsed: mode === "continue" ? original.pausedElapsed ?? Math.max(0, original.updated - (original.retryAt ?? original.created)) : undefined,
           events: mode === "new" ? original.events : [...original.events, {at: stamp, text: option.reviewBatch
-            ? `第 ${primaryRef(original).slice(1)} 次提测继续执行 · 接续评审批次 #${option.reviewBatch}` : "已继续本轮提测"}],
+            ? `第 ${primaryRef(original).slice(1)} 次提测继续执行 · 接续第 ${option.reviewBatch} 批` : "已继续本轮提测"}],
           result: undefined,
         };
         persistDemo({

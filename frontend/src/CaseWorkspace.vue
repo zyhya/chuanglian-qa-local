@@ -93,6 +93,8 @@ const currentRuns = computed(() => {
   const finished = (book.value?.runs ?? []).filter((r) => !active(r.status));
   return [...activeRuns.value, ...finished].sort((a, b) => b.id - a.id);
 });
+const batchNumbers = computed(() => new Map([...currentRuns.value].sort((a, b) => a.id - b.id)
+  .map((run, index) => [run.id, run.number ?? index + 1])));
 const historyTicket = computed(() => {
   if (props.space === "team") return props.ticket;
   const logs = currentRuns.value.map(run => ({
@@ -291,8 +293,9 @@ function dataPlanText(value: unknown) {
     `准备 ${item.prepare}`, ...(item.mode === "select_or_create" ? [`备用创建 ${item.fallback_create}`] : []),
     `定位 ${item.locate}`, `核对 ${item.check_fields.join("、")}`, `清理 ${item.cleanup}`].join(" · ")).join("\n");
 }
-function batchName(n: number) {
-  return n > 0 ? "用例批次 #" + n : n < 0 ? "第 " + -n + " 次提测" : "本轮提测";
+function batchName(n: number, number?: number) {
+  return n > 0 ? "第 " + (number ?? batchNumbers.value.get(n) ?? n) + " 批"
+    : n < 0 ? "第 " + -n + " 次提测" : "本轮提测";
 }
 function date(n: number) {
   return new Date(n).toLocaleString("zh-CN", {
@@ -644,7 +647,7 @@ onBeforeUnmount(() => {
           </div>
         </Modal>
         <p v-if="book.runs.length" class="field-help" role="status">
-          最近用例任务 #{{ book.runs[0].id }} ·
+          最近用例任务 · 第 {{ batchNumbers.get(book.runs[0].id) ?? book.runs[0].number }} 批 ·
           {{
             book.runs[0].mode === "design"
               ? "生成用例"
@@ -660,7 +663,7 @@ onBeforeUnmount(() => {
         <div v-for="r in currentRuns" :key="r.id" class="batch-entry">
           <details class="case-card">
             <summary>
-              #{{ r.id }} ·
+              第 {{ batchNumbers.get(r.id) ?? r.number }} 批 ·
               {{
                 r.mode === "design"
                   ? "生成用例"
@@ -682,7 +685,7 @@ onBeforeUnmount(() => {
             </div>
           </details>
           <button v-if="r.mode === 'execute' && !active(r.status) && selectedReportRefs.has('b' + r.id)"
-            class="btn small" type="button" :aria-label="'查看报告 · 用例批次 #' + r.id"
+            class="btn small" type="button" :aria-label="'查看报告 · ' + batchName(r.id, r.number)"
             @click="$emit('viewReport', 'b' + r.id)">查看报告</button>
         </div>
         <template v-if="primaryReports.length || attemptsWithoutReport.length">
@@ -736,7 +739,7 @@ onBeforeUnmount(() => {
           class="text-btn"
           :href="'/api/' + url() + '/casework/files/' + a.batch + '/' + a.kind"
           download
-          >{{ batchName(a.batch) }} · {{ assetLabels[a.kind] }}</a
+          >{{ batchName(a.batch, a.number) }} · {{ assetLabels[a.kind] }}</a
         >
       </div>
     </template>

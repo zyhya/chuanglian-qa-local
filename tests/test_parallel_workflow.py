@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from backend import dispatch, preflight, quality, review_preflight
+from backend import casework, dispatch, preflight, quality, review_preflight
 from backend.runner import Runner
 from backend.store import now
 from coverage_fixture import product_scope, record_preflight
@@ -97,3 +97,27 @@ async def test_defect_retest_can_be_started_and_scheduled_during_main_execution(
         assert dispatch.next_job(jobs, {retest.route}, {retest.engine}) == retest
     claimed, lease = store.claim({retest.route})
     assert claimed["id"] == tid and claimed["caseTask"]["id"] == retest.batch
+
+
+@pytest.mark.anyio
+async def test_case_batch_numbers_are_local_to_each_ticket(platform):
+    client, store = platform
+    await login(client)
+    first_project = store.save_entry("projects", {"name": "车间批次甲", "enabled": True, "description": ""})
+    second_project = store.save_entry("projects", {"name": "车间批次乙", "enabled": True, "description": ""})
+    first_id = store.create(str(uuid4()), fields(first_project) | product_scope(
+        store, first_project, "https://batch-a.example.test"))["id"]
+    second_id = store.create(str(uuid4()), fields(second_project) | product_scope(
+        store, second_project, "https://batch-b.example.test"))["id"]
+    with quality.transaction(store, True) as db:
+        created = []
+        for tid in (first_id, second_id, first_id, second_id, first_id):
+            created.append(db.execute("""INSERT INTO case_runs(ticket_id,request_key,mode,selection,definitions,created,updated)
+                VALUES(?,?,'design','[]','[]',?,?) RETURNING id""", (tid, str(uuid4()), now(), now())).fetchone()[0])
+        assert casework.batch_numbers(db, first_id) == {created[0]: 1, created[2]: 2, created[4]: 3}
+        assert casework.batch_numbers(db, second_id) == {created[1]: 1, created[3]: 2}
+    response = await client.get(f"/api/tickets/{first_id}/casework")
+    assert response.status_code == 200
+    assert [(run["id"], run["number"]) for run in response.json()["runs"]] == [
+        (created[4], 3), (created[2], 2), (created[0], 1),
+    ]

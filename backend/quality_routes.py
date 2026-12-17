@@ -301,9 +301,11 @@ def routes(same_origin, require_user):
                 for i in range(int(primary[1:]), 0, -1)
             ]
             refs += [
-                {"ref": "b" + str(r[0]), "label": f"用例批次 #{r[0]}"}
+                {"ref": "b" + str(r[0]), "label": f"第 {r[1]} 批 · 执行用例"}
                 for r in db.execute(
-                    "SELECT id FROM case_runs WHERE ticket_id=? AND mode='execute' AND status NOT IN ('queued','running') ORDER BY id DESC",
+                    """SELECT r.id,(SELECT count(*) FROM case_runs x WHERE x.ticket_id=r.ticket_id AND x.id<=r.id) number
+                       FROM case_runs r WHERE r.ticket_id=? AND r.mode='execute'
+                       AND r.status NOT IN ('queued','running') ORDER BY r.id DESC""",
                     (tid,),
                 )
             ]

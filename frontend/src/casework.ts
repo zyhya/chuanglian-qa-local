@@ -77,6 +77,7 @@ export function manualPassNote(c: Case) {
 }
 export type Run = {
   id: number;
+  number?: number;
   mode: "design" | "execute";
   preparationOnly?: boolean;
   caseIds: string[];
@@ -90,9 +91,9 @@ export type Activity = { executionBlock: string; revision: string; runs: Run[]; 
 export type CaseBook = {
   activity?: Activity;
   cases: Case[];
-  defects: { batch: number; record: RecordFields }[];
+  defects: { batch: number; number?: number; record: RecordFields }[];
   runs: Run[];
-  assets: { batch: number; kind: string }[];
+  assets: { batch: number; number?: number; kind: string }[];
   attempts: {
     number: number;
     status: Status;

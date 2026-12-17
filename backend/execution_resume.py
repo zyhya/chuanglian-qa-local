@@ -155,9 +155,10 @@ def options(db, tid, directory):
     label = f"第 {ref[1:]} 次提测"
     if batch:
         from . import smoke_design
+        number = db.execute("SELECT count(*) FROM case_runs WHERE ticket_id=? AND id<=?", (tid, batch)).fetchone()[0]
         label = ("补充用例及评审" if row["mode"] == "design" and smoke_design.staged(json.loads(ticket["payload"]))
                  and db.execute("SELECT request_key LIKE 'smoke-supplement:%' FROM case_runs WHERE id=?", (batch,)).fetchone()[0]
-                 else "需求及用例评审" if row["mode"] == "design" else "选定用例执行") + f" · 批次 #{batch}"
+                 else "需求及用例评审" if row["mode"] == "design" else "选定用例执行") + f" · 第 {number} 批"
     active = quality.active(db, tid)
     reason = ""
     handoff = {}

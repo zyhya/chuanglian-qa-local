@@ -142,6 +142,8 @@ def conclusion(statuses):
 def retest_book(db, row):
     groups = []
     states = {"original": [], "regression": []}
+    numbers = dict(db.execute("""SELECT r.id,(SELECT count(*) FROM case_runs x
+        WHERE x.ticket_id=r.ticket_id AND x.id<=r.id) FROM case_runs r WHERE r.ticket_id=?""", (row["ticket"],)))
     for group in db.execute(
         """SELECT t.*,r.status,r.outcomes FROM qa_targets t JOIN case_runs r ON r.id=t.run
             WHERE retest=? ORDER BY t.run""",
@@ -166,6 +168,7 @@ def retest_book(db, row):
         groups.append(
             {
                 "run": group["run"],
+                "number": numbers.get(group["run"]),
                 "target": json.loads(group["target"]),
                 "items": entries,
                 "status": group["status"],
@@ -247,7 +250,9 @@ def dossier(db, tid):
     primary = q.primary_ref(db, tid)
     assets = [
         dict(a)
-        | {"ref": defects.batch_ref(db, tid, a["batch"]) if a["batch"] else primary}
+        | {"ref": defects.batch_ref(db, tid, a["batch"]) if a["batch"] else primary,
+           "number": db.execute("SELECT count(*) FROM case_runs WHERE ticket_id=? AND id<=?", (tid, a["batch"])).fetchone()[0]
+           if a["batch"] > 0 else None}
         for a in db.execute(
             "SELECT batch,kind FROM case_assets WHERE ticket_id=? AND kind IN ('defects','evidence') ORDER BY batch DESC",
             (tid,),

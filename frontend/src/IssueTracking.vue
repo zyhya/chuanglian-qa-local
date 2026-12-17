@@ -481,7 +481,7 @@ async function newBug(runId: number, code: string) {
             {{ g.target.product || "产品 #" + g.target.productId }} ·
             {{ g.target.version }} ·
             {{ g.target.testEnvironments?.map((e) => e.name).join("、") }} ·
-            用例批次 #{{ g.run }}
+            第 {{ g.number ?? g.run }} 批
           </summary>
           <div v-for="a in g.items" :key="a.code" class="quality-row">
             <span
@@ -516,7 +516,7 @@ async function newBug(runId: number, code: string) {
           v-if="reportIndex?.has('b' + g.run)"
           type="button"
           class="btn small"
-          :aria-label="'查看报告 · 用例批次 #' + g.run"
+          :aria-label="'查看报告 · 第 ' + (g.number ?? g.run) + ' 批'"
           @click="$emit('viewReport', 'b' + g.run)"
         >
           查看报告

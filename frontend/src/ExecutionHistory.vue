@@ -17,7 +17,7 @@ const fmt = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit",
     <details v-for="g in history.rows" :key="g.key" class="log-group">
       <summary>
         <ChevronRight class="disclosure" :size="16" aria-hidden="true" />
-        <strong>{{ g.title }}</strong>
+        <strong :title="g.systemId ? '系统记录 ID #' + g.systemId : undefined">{{ g.title }}</strong>
         <span v-if="g.status" class="badge" :class="g.status">{{ states[g.status] }}</span>
         <span class="meta"><span>{{ g.events.length }} 条记录</span><time>{{ fmt.format(g.at) }}</time></span>
       </summary>
