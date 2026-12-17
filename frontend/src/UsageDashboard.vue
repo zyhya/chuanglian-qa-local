@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { Download, RefreshCw } from "lucide-vue-next";
 import { api } from "./api";
+import { engineNames } from "./catalog";
 
 type TokenValues = {
   input_tokens: number | null;
@@ -86,6 +87,7 @@ const resultLabels: Record<string, string> = {
 const formatNumber = (value: number | null | undefined) => value == null ? "未知" : new Intl.NumberFormat("zh-CN").format(value);
 const formatDuration = (value: number | null | undefined) => value == null ? "未知" : value < 1000 ? `${value} ms` : `${(value / 1000).toFixed(1)} s`;
 const formatTime = (value: number | null | undefined) => value == null ? "" : new Date(value).toLocaleString("zh-CN", { hour12: false });
+const providerLabel = (provider: string | undefined) => provider ? (engineNames[provider as keyof typeof engineNames] || provider) : "未标注";
 const totalTokens = computed(() => data.value?.tokens.total_tokens ?? null);
 
 async function load() {
@@ -167,7 +169,7 @@ onMounted(() => { void load(); });
       <article class="usage-block">
         <h3>按模型</h3>
         <div class="usage-table-wrap"><table class="usage-table"><thead><tr><th>提供方 / 模型</th><th>强度</th><th>尝试</th><th>上报/未知</th><th>总 Token</th><th>预算触限</th></tr></thead><tbody>
-          <tr v-for="row in data.byModel" :key="`${row.provider}/${row.model}/${row.effort}`"><td>{{ row.provider || "未标注" }} / {{ row.model || "未标注" }}</td><td>{{ row.effort || "默认" }}</td><td>{{ formatNumber(row.attempts) }}</td><td>{{ row.reported }} / {{ row.unknown }}</td><td>{{ formatNumber(row.tokens.total_tokens) }}</td><td>{{ formatNumber(row.budgetExceeded) }}</td></tr>
+          <tr v-for="row in data.byModel" :key="`${row.provider}/${row.model}/${row.effort}`"><td>{{ providerLabel(row.provider) }} / {{ row.model || "未标注" }}</td><td>{{ row.effort || "默认" }}</td><td>{{ formatNumber(row.attempts) }}</td><td>{{ row.reported }} / {{ row.unknown }}</td><td>{{ formatNumber(row.tokens.total_tokens) }}</td><td>{{ formatNumber(row.budgetExceeded) }}</td></tr>
           <tr v-if="!data.byModel.length"><td colspan="6" class="usage-empty-cell">暂无模型数据</td></tr>
         </tbody></table></div>
       </article>
@@ -177,7 +179,7 @@ onMounted(() => { void load(); });
       <div class="usage-table-wrap"><table class="usage-table">
         <thead><tr><th>阶段 / 执行器</th><th>模型 / 强度</th><th>组大小</th><th>调用 / 复用</th><th>计划条次</th><th>总 Token</th><th>每条 Token</th><th>未知调用</th><th>累计耗时</th></tr></thead>
         <tbody><tr v-for="(row, index) in data.byGroupSize" :key="index">
-          <td>{{ row.stage }} / {{ row.runnerMode }}</td><td>{{ row.provider }} / {{ row.model || '默认' }} / {{ row.effort || '默认' }}</td>
+          <td>{{ row.stage }} / {{ row.runnerMode }}</td><td>{{ providerLabel(row.provider) }} / {{ row.model || '默认' }} / {{ row.effort || '默认' }}</td>
           <td>{{ row.groupSize || '整批' }}</td><td>{{ row.attempts }} / {{ row.reused }}</td><td>{{ row.cases }}</td>
           <td>{{ formatNumber(row.tokens) }}</td><td>{{ formatNumber(row.perCase) }}</td><td>{{ row.unknown }}</td><td>{{ formatDuration(row.wallMs) }}</td>
         </tr></tbody>
@@ -187,7 +189,7 @@ onMounted(() => { void load(); });
     <article class="usage-block recent-block">
       <h3>最近执行</h3>
       <div class="usage-table-wrap"><table class="usage-table"><thead><tr><th>时间</th><th>工单/阶段</th><th>模型</th><th>结果</th><th>耗时</th><th>Token</th><th>用量状态</th></tr></thead><tbody>
-        <tr v-for="row in data.recentAttempts" :key="row.id"><td class="nowrap">{{ formatTime(row.started) }}</td><td><strong>#{{ row.ticketId }}</strong><small>{{ row.stage }} · 第 {{ row.attempt }} 次</small></td><td>{{ row.provider || "未标注" }}<small>{{ row.model || "未标注" }} · {{ row.effort || "默认" }}</small></td><td><span class="usage-result" :class="row.result">{{ row.errorCode === "TOKEN_FORECAST" ? "预算不足，未调用" : resultLabels[row.result] || row.result }}</span><small v-if="row.errorCode && row.errorCode !== 'TOKEN_FORECAST'">{{ row.errorCode }}</small></td><td>{{ formatDuration(row.wallMs) }}</td><td>{{ formatNumber(row.total_tokens) }}<small v-if="row.budgetUsed != null">计入预算 {{ formatNumber(row.budgetUsed) }}</small><small v-else-if="row.budgetForecast != null">预计 {{ formatNumber(row.budgetForecast) }}</small></td><td><span class="usage-usage-status" :class="row.usageStatus">{{ row.errorCode === "TOKEN_FORECAST" ? "未调用" : row.usageStatus === "reported" ? "已上报" : "未知" }}</span></td></tr>
+        <tr v-for="row in data.recentAttempts" :key="row.id"><td class="nowrap">{{ formatTime(row.started) }}</td><td><strong>#{{ row.ticketId }}</strong><small>{{ row.stage }} · 第 {{ row.attempt }} 次</small></td><td><strong>{{ row.model || "未标注" }}</strong><small>{{ providerLabel(row.provider) }} · {{ row.effort || "默认" }}</small></td><td><span class="usage-result" :class="row.result">{{ row.errorCode === "TOKEN_FORECAST" ? "预算不足，未调用" : resultLabels[row.result] || row.result }}</span><small v-if="row.errorCode && row.errorCode !== 'TOKEN_FORECAST'">{{ row.errorCode }}</small></td><td>{{ formatDuration(row.wallMs) }}</td><td>{{ formatNumber(row.total_tokens) }}<small v-if="row.budgetUsed != null">计入预算 {{ formatNumber(row.budgetUsed) }}</small><small v-else-if="row.budgetForecast != null">预计 {{ formatNumber(row.budgetForecast) }}</small></td><td><span class="usage-usage-status" :class="row.usageStatus">{{ row.errorCode === "TOKEN_FORECAST" ? "未调用" : row.usageStatus === "reported" ? "已上报" : "未知" }}</span></td></tr>
         <tr v-if="!data.recentAttempts.length"><td colspan="7" class="usage-empty-cell">暂无执行记录</td></tr>
       </tbody></table></div>
     </article>
