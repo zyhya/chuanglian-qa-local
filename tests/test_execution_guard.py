@@ -93,6 +93,23 @@ def test_repeat_and_idle(tmp_path):
         guard.check()
 
 
+def test_total_tool_limit_is_off_by_default_and_can_be_enabled(tmp_path, monkeypatch):
+    monkeypatch.delenv('CHUANGLIAN_MAX_TOOLS', raising=False)
+    guard = execution_guard.Guard(Store(tmp_path), 1, 0, stage_config.get('smoke'), tmp_path)
+    for index in range(250):
+        guard.event({'type': 'item.completed', 'item': {'type': 'command_execution',
+                     'command': f'echo {index}', 'exit_code': 0}})
+    guard.check()
+    assert guard.max_tools == 0 and guard.tools == 250 and guard.stop is None
+    monkeypatch.setenv('CHUANGLIAN_MAX_TOOLS', '2')
+    limited = execution_guard.Guard(Store(tmp_path), 1, 0, stage_config.get('smoke'), tmp_path)
+    for index in range(2):
+        limited.event({'type': 'item.completed', 'item': {'type': 'command_execution',
+                       'command': f'echo {index}', 'exit_code': 0}})
+    with pytest.raises(execution_guard.Paused, match='调用工具已达到 2 次'):
+        limited.check()
+
+
 @pytest.mark.anyio
 async def test_groups_verify_prior_evidence(tmp_path):
     batch = tmp_path / 'reports' / 'qa-1' / 'run'

@@ -47,7 +47,7 @@ class Guard:
         self.current = usage.unknown()
         self.root = root
         self.idle = stage_config._integer('CHUANGLIAN_IDLE_SECONDS', 300)
-        self.max_tools = stage_config._integer('CHUANGLIAN_MAX_TOOLS', 200)
+        self.max_tools = stage_config._integer('CHUANGLIAN_MAX_TOOLS', 0)
         self.last_progress = time.monotonic()
         self.started = self.last_progress
         # Token reporting is optional for some gateways and local providers.
