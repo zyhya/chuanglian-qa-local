@@ -251,6 +251,168 @@ def independent_gaps(contract, rows, verdict):
     return gaps
 
 
+def case_versions(rows):
+    """Return a stable design hash for each case without execution fields."""
+    return {row["用例编号"]: design_digest([row]) for row in rows}
+
+
+def case_delta(previous_rows, rows):
+    """Describe design changes between two reviewed case sets."""
+    before = case_versions(previous_rows)
+    after = case_versions(rows)
+    return {
+        "added_case_ids": sorted(set(after) - set(before)),
+        "changed_case_ids": sorted(
+            code for code in set(before) & set(after) if before[code] != after[code]
+        ),
+        "removed_case_ids": sorted(set(before) - set(after)),
+    }
+
+
+def _collect_assertion_case_ids(assertions, target):
+    if not isinstance(assertions, list):
+        return
+    for item in assertions:
+        if isinstance(item, dict) and isinstance(item.get("case_id"), str):
+            target.add(item["case_id"])
+
+
+def audit_unit_case_ids(audit):
+    """Collect the case IDs mapped to each source unit in a coverage audit."""
+    result = {}
+    if not isinstance(audit, dict) or not isinstance(audit.get("units"), list):
+        return result
+    for unit in audit["units"]:
+        if not isinstance(unit, dict) or not isinstance(unit.get("id"), str):
+            continue
+        codes = set()
+        points = unit.get("points")
+        if isinstance(points, list):
+            for point in points:
+                if not isinstance(point, dict):
+                    continue
+                _collect_assertion_case_ids(point.get("assertions"), codes)
+                dimensions = point.get("dimensions")
+                if not isinstance(dimensions, dict):
+                    continue
+                for detail in dimensions.values():
+                    if not isinstance(detail, dict) or not isinstance(detail.get("variants"), list):
+                        continue
+                    for variant in detail["variants"]:
+                        if isinstance(variant, dict):
+                            _collect_assertion_case_ids(variant.get("assertions"), codes)
+        result[unit["id"]] = codes
+    return result
+
+
+def incremental_plan(contract, previous_rows, rows, previous_audit, audit, baseline):
+    """Select the source units affected by a case-review repair.
+
+    Returns ``None`` when no reliable full-review baseline exists, so the caller
+    must fall back to a full independent review instead of narrowing the scope.
+    """
+    if not isinstance(baseline, dict) or baseline.get("mode") not in (None, "full"):
+        return None
+    try:
+        independent_gaps(contract, previous_rows, baseline)
+    except (TypeError, ValueError, KeyError):
+        return None
+    if not isinstance(previous_audit, dict) or not isinstance(audit, dict):
+        return None
+    contract_hash = digest(contract)
+    if previous_audit.get("contract_sha256") != contract_hash or audit.get("contract_sha256") != contract_hash:
+        return None
+    if previous_audit.get("cases_sha256") != design_digest(previous_rows):
+        return None
+    if audit.get("cases_sha256") != design_digest(rows):
+        return None
+
+    delta = case_delta(previous_rows, rows)
+    changed = set(delta["added_case_ids"] + delta["changed_case_ids"] + delta["removed_case_ids"])
+    old_units = {
+        unit.get("id"): unit for unit in previous_audit.get("units", [])
+        if isinstance(unit, dict) and isinstance(unit.get("id"), str)
+    }
+    new_units = {
+        unit.get("id"): unit for unit in audit.get("units", [])
+        if isinstance(unit, dict) and isinstance(unit.get("id"), str)
+    }
+    old_cases = audit_unit_case_ids(previous_audit)
+    new_cases = audit_unit_case_ids(audit)
+    checks = {
+        check.get("id"): check for check in baseline.get("checks", [])
+        if isinstance(check, dict)
+    }
+    affected = set()
+    mapped = set()
+    for unit in contract.get("units", []):
+        unit_id = unit.get("id")
+        if unit_id not in checks or unit_id not in old_cases or unit_id not in new_cases:
+            return None
+        linked = old_cases[unit_id] | new_cases[unit_id] | {
+            code for code in checks[unit_id].get("case_ids", []) if isinstance(code, str)
+        }
+        mapped.update(linked)
+        if (
+            checks[unit_id].get("status") == "gap"
+            or linked & changed
+            or digest(old_units.get(unit_id)) != digest(new_units.get(unit_id))
+        ):
+            affected.add(unit_id)
+    if changed - mapped:
+        return None
+    return {
+        **delta,
+        "contract_sha256": contract_hash,
+        "base_cases_sha256": baseline["cases_sha256"],
+        "cases_sha256": design_digest(rows),
+        "affected_unit_ids": sorted(affected),
+    }
+
+
+def merge_incremental_review(contract, rows, baseline, delta, affected_unit_ids):
+    """Merge an incremental verdict into the full baseline and validate it."""
+    if not isinstance(delta, dict) or delta.get("mode") != "incremental":
+        raise ValueError("增量复核结果格式错误")
+    if delta.get("contract_sha256") != digest(contract):
+        raise ValueError("增量复核的需求清单版本不一致")
+    if delta.get("cases_sha256") != design_digest(rows):
+        raise ValueError("增量复核的用例版本不一致")
+    if delta.get("base_cases_sha256") != baseline.get("cases_sha256"):
+        raise ValueError("增量复核的基准版本不一致")
+    expected = set(affected_unit_ids)
+    checks = delta.get("checks")
+    if not isinstance(checks, list) or len(checks) != len(expected):
+        raise ValueError("增量复核没有恰好核对受影响章节")
+    partial = {}
+    for check in checks:
+        if not isinstance(check, dict) or not isinstance(check.get("id"), str):
+            raise ValueError("增量复核章节无效")
+        unit_id = check["id"]
+        if unit_id not in expected or unit_id in partial:
+            raise ValueError("增量复核包含未受影响或重复章节")
+        partial[unit_id] = check
+    if set(partial) != expected:
+        raise ValueError("增量复核遗漏受影响章节")
+    merged = []
+    for check in baseline.get("checks", []):
+        if not isinstance(check, dict) or not isinstance(check.get("id"), str):
+            raise ValueError("全量复核基准无效")
+        merged.append(partial.get(check["id"], check))
+    verdict = {
+        "mode": "incremental-merged",
+        "contract_sha256": digest(contract),
+        "base_cases_sha256": baseline.get("cases_sha256"),
+        "cases_sha256": design_digest(rows),
+        "checked_unit_ids": sorted(expected),
+        "checks": merged,
+    }
+    gaps = independent_gaps(contract, rows, verdict)
+    if gaps:
+        raise ValueError("增量独立复核发现遗漏：" + "、".join(gaps)[:500])
+    return verdict
+
+
 def validate_project(project):
     project = Path(project)
     artifacts = project/'artifacts'

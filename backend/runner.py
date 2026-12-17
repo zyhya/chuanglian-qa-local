@@ -26,6 +26,7 @@ from . import case_activity, casefiles, casework, progress, coverage_audit, prov
 WORKER_HEARTBEAT_INTERVAL = 12
 WAIT_FOR_REPLY_GRACE = 30
 REPORT_RULE = """测试报告仅在同一阶段的全部用例均有实测结论（已通过或未通过）之后生成。阻塞、待执行以及缺少逐条回传的用例都没有执行完。用例选择、单条执行和局部复测仅交回执行结果、证据和缺陷，不生成 HTML 报告或报告交付包。保留批次对账数据，供后续合并。"""
+INDEPENDENT_LOG_PREFIXES = ("independent", "independent-incremental", "independent-final")
 
 COVERAGE_INSTRUCTIONS = """设计与评审遵循下列平台覆盖约定；所选 Skill 含 references/coverage-audit.md 时同时读取。
 coverage_contract.json 是执行器根据本单全部附件、摘要、已确认口径与已有编号生成的冻结清单；禁止删减或改写。
@@ -282,10 +283,12 @@ def restore_review_confirmations(store):
                 }:
                     continue
                 coverage_audit.validate(contract, audit, rows, root)
-                if contract.get("independent_review") and coverage_audit.independent_gaps(
-                    contract, rows, read_json(root, artifacts / "independent_review.json")
-                ):
-                    continue
+                if contract.get("independent_review"):
+                    verdict = read_json(root, artifacts / "independent_review.json")
+                    if not isinstance(verdict, dict) or verdict.get("mode") not in (None, "full"):
+                        continue
+                    if coverage_audit.independent_gaps(contract, rows, verdict):
+                        continue
                 if contract.get("impact_context") is not None:
                     impact.validate(contract["impact_context"], read_json(root, artifacts / "impact_analysis.json"), rows)
             except (OSError, ValueError, TypeError, KeyError):
@@ -721,10 +724,12 @@ class Runner:
             return None
         try:
             coverage_audit.validate(contract, audit, saved, previous)
-            if contract.get("independent_review") and coverage_audit.independent_gaps(
-                contract, saved, read_json(previous, artifacts / "independent_review.json")
-            ):
-                return None
+            if contract.get("independent_review"):
+                verdict = read_json(previous, artifacts / "independent_review.json")
+                if not isinstance(verdict, dict) or verdict.get("mode") not in (None, "full"):
+                    return None
+                if coverage_audit.independent_gaps(contract, saved, verdict):
+                    return None
         except (ValueError, OSError):
             return None
         # Restore design outputs only. No credentials, old execution reports or links.
@@ -835,36 +840,79 @@ class Runner:
 
         reviewed_hash = None
 
-        async def independent_review(rows):
+        async def independent_review(rows, *, mode="full", baseline=None, affected_unit_ids=None,
+                                     delta=None, final=False):
             nonlocal reviewed_hash
             if not contract or not contract.get("independent_review"):
-                return
+                return None
             folder = root / "projects" / project / "artifacts"
             audit = read_json(root, folder / "coverage_audit.json")
             coverage_audit.validate(contract, audit, rows, root)
+            if read_json(root, folder / "coverage_contract.json") != contract:
+                raise ValueError("需求覆盖清单与本轮冻结版本不一致，请重新评审")
             signature = coverage_audit.digest([audit, rows])
+            if mode == "incremental":
+                if not isinstance(baseline, dict) or not isinstance(delta, dict) or affected_unit_ids is None:
+                    raise ValueError("缺少全量复核基准，无法进行增量复核")
+                focus = sorted(set(affected_unit_ids))
+                if not focus:
+                    raise ValueError("增量复核没有受影响章节")
+                baseline_path = folder / "independent_review-baseline.json"
+                baseline_path.write_text(json.dumps(baseline, ensure_ascii=False, indent=2), encoding="utf-8")
+                input_path = folder / "independent_review-delta-input.json"
+                input_path.write_text(
+                    json.dumps({**delta, "affected_unit_ids": focus}, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+                delta_path = folder / "independent_review-delta.json"
+                delta_path.unlink(missing_ok=True)
+                await invoke(f"""增量独立复核 projects/{project}，只检查本次受影响的需求章节，不重复全量复核。
+先读取 artifacts/independent_review-delta-input.json、artifacts/independent_review-baseline.json、artifacts/coverage_contract.json、artifacts/coverage_audit.json、原始资料和已确认答复，再核对 cases/test_cases.json 中本次新增、修改、移除及关联用例的步骤与真实预期。不得执行业务或修改已有材料。
+只写 projects/{project}/artifacts/independent_review-delta.json，包含 mode="incremental"、base_cases_sha256、contract_sha256、cases_sha256（使用 qa_coverage.digest 与 design_digest）和 checks 数组。checks 只对 delta-input.json 中 affected_unit_ids 的每个 id 恰好返回一项，包含 id、status、case_ids 和 reason；未受影响章节不要重写。覆盖充分写 covered，遗漏或证据不足写 gap 并说明需补的场景，已获批准的排除写 excluded。""",
+                             review_only=True, log_prefix="independent-incremental", phase_label="增量覆盖复核")
+                if process.returncode:
+                    raise ValueError("增量独立复核执行失败")
+                current = casefiles.native_rows(root, design_file, "cases", project)
+                if coverage_audit.digest([read_json(root, folder / "coverage_audit.json"), current]) != signature:
+                    raise ValueError("增量独立复核期间用例或覆盖关系发生变化")
+                return coverage_audit.merge_incremental_review(
+                    contract, rows, baseline, read_json(root, delta_path), focus
+                )
+
             verdict = folder / "independent_review.json"
             verdict.unlink(missing_ok=True)
-            await invoke(f"""独立复核 projects/{project} 的全量测试设计。先按 artifacts/coverage_contract.json 的来源逐章读取原始资料和已确认答复，独立列出边界、权限、异常、状态、恢复场景，再核对 cases/test_cases.json 中的步骤与真实预期。不得执行业务或修改已有材料。
-只写 projects/{project}/artifacts/independent_review.json，包含 contract_sha256、cases_sha256（使用 qa_coverage.digest 与 design_digest）和 checks 数组。每个 contract.units 的 id 恰好一项，包含 id、status、case_ids 和 reason（原文依据及核验结论）。覆盖充分写 covered，遗漏或证据不足写 gap 并说明需补的场景，已获批准的排除写 excluded。""",
-                         review_only=True, log_prefix="independent", phase_label="独立覆盖复核")
+            label = "冻结前全量复核" if final else "独立复核"
+            suffix = "（冻结前全量复核）" if final else ""
+            await invoke(f"""独立复核 projects/{project} 的全量测试设计{suffix}。先按 artifacts/coverage_contract.json 的来源逐章读取原始资料和已确认答复，独立列出边界、权限、异常、状态、恢复场景，再核对 cases/test_cases.json 中的步骤与真实预期。不得执行业务或修改已有材料。
+只写 projects/{project}/artifacts/independent_review.json，包含 mode="full"、contract_sha256、cases_sha256（使用 qa_coverage.digest 与 design_digest）和 checks 数组。每个 contract.units 的 id 恰好一项，包含 id、status、case_ids 和 reason（原文依据及核验结论）。覆盖充分写 covered，遗漏或证据不足写 gap 并说明需补的场景，已获批准的排除写 excluded。""",
+                         review_only=True,
+                         log_prefix="independent-final" if final else "independent",
+                         phase_label=label)
             if process.returncode:
-                raise ValueError("独立复核执行失败")
+                raise ValueError(f"{label}执行失败")
             current = casefiles.native_rows(root, design_file, "cases", project)
             if coverage_audit.digest([read_json(root, folder / "coverage_audit.json"), current]) != signature:
-                raise ValueError("独立复核期间用例或覆盖关系发生变化")
-            gaps = coverage_audit.independent_gaps(contract, rows, read_json(root, verdict))
+                raise ValueError(f"{label}期间用例或覆盖关系发生变化")
+            verdict_document = read_json(root, verdict)
+            if not isinstance(verdict_document, dict) or verdict_document.get("mode") not in (None, "full"):
+                raise ValueError(f"{label}结果模式无效")
+            gaps = coverage_audit.independent_gaps(contract, rows, verdict_document)
             if gaps:
-                raise ValueError("独立复核发现遗漏：" + "、".join(gaps)[:500])
+                raise ValueError(f"{label}发现遗漏：" + "、".join(gaps)[:500])
             reviewed_hash = coverage_audit.digest([audit, coverage_audit.design_digest(rows)])
+            return verdict_document
 
-        def check_coverage(rows):
+        def check_coverage(rows, *, require_independent=True, capture=True):
             casefiles.check_case_types(job["kind"], rows)
             if contract is None:
                 return
             review_id = validate_review_file()
             audit = read_json(root, root / "projects" / project / "artifacts" / "coverage_audit.json")
-            if contract.get("independent_review") and reviewed_hash != coverage_audit.digest([audit, coverage_audit.design_digest(rows)]):
+            if (
+                require_independent
+                and contract.get("independent_review")
+                and reviewed_hash != coverage_audit.digest([audit, coverage_audit.design_digest(rows)])
+            ):
                 raise ValueError("等待独立覆盖复核")
             partial_design = contract.get("design_scope") == "smoke"
             if job.get("reviewCheckpoint") or supplement:
@@ -877,7 +925,7 @@ class Runner:
                 if not document.is_file() or not document.read_text(encoding="utf-8").strip():
                     raise ValueError("缺少可查看下载的影响分析与关联回归文档")
                 impact.validate(contract["impact_context"], read_json(root, root / "projects" / project / "artifacts/impact_analysis.json"), rows)
-            if job.get("productId") or supplement or partial_design:
+            if capture and (job.get("productId") or supplement or partial_design):
                 table, ident = ("case_runs", task["id"]) if task else ("tickets", job["id"])
                 with quality.transaction(self.store, True) as db:
                     if not db.execute(f"SELECT 1 FROM {table} WHERE id=? AND lease=?", (ident, lease)).fetchone():
@@ -905,6 +953,18 @@ class Runner:
                 if process and process.returncode not in (0, None):
                     raise
                 reviewed_hash = None
+                folder = root / "projects" / project / "artifacts"
+                previous_rows = rows
+                previous_audit = read_json(root, folder / "coverage_audit.json")
+                baseline = None
+                if contract and contract.get("independent_review"):
+                    candidate = read_json(root, folder / "independent_review.json")
+                    if isinstance(candidate, dict) and candidate.get("mode") in (None, "full"):
+                        try:
+                            coverage_audit.independent_gaps(contract, previous_rows, candidate)
+                            baseline = candidate
+                        except (TypeError, ValueError, KeyError):
+                            baseline = None
                 repair_prompt = f"""上一轮用例评审未通过，平台自动发起第 1 轮（也是唯一一轮）用例补充。
 评审未通过原因：{str(first)[:2000]}
 请先读取 submission.json、原始需求与原型资料、artifacts/questions.json、现有 cases/test_cases.json、artifacts/coverage_audit.json、artifacts/independent_review.json（如有）和影响分析文件。
@@ -928,12 +988,40 @@ class Runner:
                             raise ValueError("自动补充后的用例清单为空或格式无效")
                         refreshed = pack["cases"]
                     reviewed_hash = None
-                    review_id = await verify(refreshed)
+                    review_stage = ""
+                    if contract and contract.get("independent_review"):
+                        delta = None
+                        if baseline is not None:
+                            delta = coverage_audit.incremental_plan(
+                                contract,
+                                previous_rows,
+                                refreshed,
+                                previous_audit,
+                                read_json(root, folder / "coverage_audit.json"),
+                                baseline,
+                            )
+                        if delta and delta.get("affected_unit_ids"):
+                            review_stage = "增量复核"
+                            await independent_review(
+                                refreshed,
+                                mode="incremental",
+                                baseline=baseline,
+                                affected_unit_ids=delta["affected_unit_ids"],
+                                delta=delta,
+                            )
+                            check_coverage(refreshed, require_independent=False, capture=False)
+                            review_stage = ""
+                        reviewed_hash = None
+                        await independent_review(refreshed, final=True)
+                    review_id = check_coverage(refreshed)
                     return refreshed, pack, review_id, None
                 except requirement_qa.ExecutionBlocked:
                     raise
                 except (ValueError, TypeError, KeyError, OSError) as second:
-                    return refreshed, pack, None, f"{second}（自动补充 1 轮后仍未通过）"
+                    detail = str(second)
+                    if review_stage == "增量复核" and not detail.startswith("增量"):
+                        detail = "增量复核未通过：" + detail
+                    return refreshed, pack, None, f"{detail}（自动补充 1 轮后仍未通过）"
 
         last_steps = []
 
@@ -1107,7 +1195,11 @@ class Runner:
                 suite="smoke" if log_prefix == "smoke-retry" else job.get("regressionStage", job["suite"]),
                 repair=repair,
             )
-            skill_stage = log_prefix if log_prefix in ("independent", "reply-review") else stage
+            skill_stage = (
+                "independent" if log_prefix in INDEPENDENT_LOG_PREFIXES
+                else log_prefix if log_prefix == "reply-review"
+                else stage
+            )
             instructions = skill_library.stage_instructions(
                 workflow, job, skill_stage, instructions, bool((session_slot or {}).get("session")))
             policy = stage_config.get(stage)
@@ -1357,7 +1449,7 @@ class Runner:
                     review_running = False
                 if review_stop:
                     raise requirement_qa.ExecutionBlocked(review_stop)
-                if audit_result == "passed" and stage == "review" and log_prefix not in ("independent", "reply-review"):
+                if audit_result == "passed" and stage == "review" and log_prefix not in (*INDEPENDENT_LOG_PREFIXES, "reply-review"):
                     if workflow["output"].get("testcase") == "xlsx":
                         skill_library.import_design(root, project)
             except asyncio.CancelledError:
