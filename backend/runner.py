@@ -885,6 +885,56 @@ class Runner:
                     quality.capture_coverage(db, job["id"], contract, redact.fields(audit))
             return review_id
 
+        async def review_design_with_one_repair(rows, *, pack=None, skip_independent=False):
+            """Verify a design, allowing exactly one automatic repair for review failures."""
+            nonlocal reviewed_hash
+
+            async def verify(candidate_rows, skip=False):
+                nonlocal reviewed_hash
+                if contract and contract.get("independent_review"):
+                    if not skip:
+                        reviewed_hash = None
+                        await independent_review(candidate_rows)
+                return check_coverage(candidate_rows)
+
+            try:
+                return rows, pack, await verify(rows, skip_independent), None
+            except requirement_qa.ExecutionBlocked:
+                raise
+            except (ValueError, TypeError, KeyError, OSError) as first:
+                if process and process.returncode not in (0, None):
+                    raise
+                reviewed_hash = None
+                repair_prompt = f"""上一轮用例评审未通过，平台自动发起第 1 轮（也是唯一一轮）用例补充。
+评审未通过原因：{str(first)[:2000]}
+请先读取 submission.json、原始需求与原型资料、artifacts/questions.json、现有 cases/test_cases.json、artifacts/coverage_audit.json、artifacts/independent_review.json（如有）和影响分析文件。
+只针对失败原因中的覆盖缺口或校验错误补充、修订用例及覆盖映射：保留已有有效用例的编号、步骤和断言，不重复添加已覆盖场景，不删除无关覆盖，不编造需求；发现新的未明确需求仍写入 questions.json 并阻塞，不执行任何业务测试。
+完成后同步更新 coverage_audit.json、必要的 impact_analysis.json/md 和用例 Excel，并使用 qa_coverage 自检。"""
+                try:
+                    await invoke(repair_prompt, review_only=True, log_prefix="review-repair-1", phase_label="用例评审自动补充")
+                except Exception as exc:
+                    return rows, pack, None, f"{first}；自动补充执行中断：{exc}"
+                if process and process.returncode not in (0, None):
+                    return rows, pack, None, f"{first}；自动补充执行失败"
+                refreshed = rows
+                try:
+                    refreshed = casefiles.native_rows(root, design_file, "cases", project)
+                    if job.get("suiteInputs"):
+                        refreshed = quality.merge_suite_design(
+                            root, project, job.get("suiteInputs"), contract, refreshed)
+                    if pack is not None:
+                        pack = casefiles.collect_artifacts(root, project, result, task)
+                        if not pack.get("cases"):
+                            raise ValueError("自动补充后的用例清单为空或格式无效")
+                        refreshed = pack["cases"]
+                    reviewed_hash = None
+                    review_id = await verify(refreshed)
+                    return refreshed, pack, review_id, None
+                except requirement_qa.ExecutionBlocked:
+                    raise
+                except (ValueError, TypeError, KeyError, OSError) as second:
+                    return refreshed, pack, None, f"{second}（自动补充 1 轮后仍未通过）"
+
         last_steps = []
 
         def sync_progress():
@@ -1750,12 +1800,14 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                 rows = casefiles.native_rows(root, design_file, "cases", project)
                 try:
                     rows = quality.merge_suite_design(root, project, job.get("suiteInputs"), contract, rows)
-                    if restored and contract.get("independent_review"):
+                    skip_independent = bool(restored and contract and contract.get("independent_review"))
+                    if skip_independent:
                         prior_audit = read_json(root, root / "projects" / project / "artifacts/coverage_audit.json")
                         reviewed_hash = coverage_audit.digest([prior_audit, coverage_audit.design_digest(rows)])
-                    else:
-                        await independent_review(rows)
-                    review_id = check_coverage(rows)
+                    rows, _, review_id, repair_failure = await review_design_with_one_repair(
+                        rows, skip_independent=skip_independent)
+                    if repair_failure:
+                        raise ValueError(repair_failure)
                     self.store.save_design(job["id"], lease, redact.fields(rows), review_id)
                 except (ValueError, TypeError, KeyError, OSError) as exc:
                     if job.get("productId"):
@@ -2157,10 +2209,17 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     data["note"] += " 所选回归套件存在未执行项。"
             if contract is not None:
                 try:
-                    if task and task["mode"] == "design" and process and process.returncode == 0:
-                        await independent_review(pack["cases"])
-                    review_id = check_coverage(pack["cases"])
-                    self.store.save_design(job["id"], lease, redact.fields(pack["cases"]), review_id)
+                    if task and task["mode"] == "design":
+                        if process and process.returncode:
+                            raise ValueError("用例生成进程异常结束")
+                        rows, pack, review_id, repair_failure = await review_design_with_one_repair(
+                            pack["cases"], pack=pack)
+                        if repair_failure:
+                            raise ValueError(repair_failure)
+                        self.store.save_design(job["id"], lease, redact.fields(rows), review_id)
+                    else:
+                        review_id = check_coverage(pack["cases"])
+                        self.store.save_design(job["id"], lease, redact.fields(pack["cases"]), review_id)
                 except (ValueError, TypeError, KeyError, OSError) as error:
                     status = "blocked"
                     reason = "用例覆盖评审未通过：" + str(error)[:300]
