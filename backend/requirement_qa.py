@@ -51,16 +51,25 @@ def affected_cases(db, ticket_id, previous, current):
     """Return the known impact of changed questions, or None if it is ambiguous."""
     from . import quality
 
-    if not previous or not db.execute(
-        "SELECT 1 FROM qa_approvals WHERE ticket=? AND decision='approved'", (ticket_id,)
-    ).fetchone():
+    if not previous:
         return None
+    has_approvals = bool(db.execute(
+        "SELECT 1 FROM qa_approvals WHERE ticket=? AND decision='approved'", (ticket_id,)
+    ).fetchone())
     before = {q["id"]: q for q in review_basis(previous)["questions"]}
     after = {q["id"]: q for q in review_basis(current)["questions"]}
     definitions = quality.working_definitions(db, ticket_id)
     affected = set()
     for question_id in before.keys() | after.keys():
         if before.get(question_id) == after.get(question_id):
+            continue
+        if not has_approvals:
+            changed = after.get(question_id)
+            declared = changed.get("case_ids", []) if changed else []
+            if not isinstance(declared, list) or not declared or any(
+                not isinstance(code, str) or code not in definitions for code in declared
+            ):
+                return None
             continue
         linked = set()
         for question in (before.get(question_id), after.get(question_id)):
@@ -74,7 +83,7 @@ def affected_cases(db, ticket_id, previous, current):
                     code for code, definition in definitions.items()
                     if quality.question_applies(definition, question)
                 )
-        if not linked:
+        if has_approvals and not linked:
             return None
         affected.update(linked)
     return affected

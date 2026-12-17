@@ -1637,7 +1637,14 @@ class Runner:
             job["productReplies"] = {"paths": reply_sources, "ids": reply_ids}
             job["confirmedRequirements"] = confirmed
             job["attachments"] = inputs
-            reply_review = bool(task and task.get("replyReview") and saved)
+            reply_review = False
+            if task and task.get("replyReview") and saved:
+                with self.store.connect() as db:
+                    reply_state = requirement_qa.list_states(db, [job["id"]]).get(job["id"], {})
+                # A continuation can enter a new workspace after the answers
+                # were already ingested into the latest requirement review.
+                # Only run reply-review while answers or submitted replies remain pending.
+                reply_review = bool(reply_state)
             if not direct and not reply_review and (not task or task["mode"] == "design"):
                 (root / "inputs").mkdir(exist_ok=True)
                 scope = "inputs/submission-scope.md"
