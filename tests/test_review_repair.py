@@ -12,8 +12,10 @@ from coverage_fixture import product_scope, record_resolved_review
 from test_casework import fields
 
 
-def repair_driver(tmp_path: Path, *, pass_after_repair: bool, final_pass: bool = True, initial_gap: bool = True):
+def repair_driver(tmp_path: Path, *, pass_after_repair: bool, final_pass: bool = True, initial_gap: bool = True,
+                  initial_gap_count: int = 1, omit_first_independent: bool = False):
     calls = tmp_path / "review-calls.txt"
+    repair_prompt = tmp_path / "repair-prompt.txt"
     script = tmp_path / "review-driver"
     script.write_text('''#!/usr/bin/env python3
 import json, sys
@@ -64,15 +66,18 @@ if "增量独立复核 projects/" in prompt:
 if "独立复核 projects/" in prompt:
     final = "冻结前全量复核" in prompt
     log("independent-final" if final else "independent")
+    if not final and OMIT_FIRST_INDEPENDENT:
+        if sum(line == "independent" for line in calls.read_text().splitlines()) == 1:
+            sys.exit(0)
     contract = read_json(folder / "coverage_contract.json")
     audit = read_json(folder / "coverage_audit.json")
     cases = read_json(root / "projects" / project / "cases/test_cases.json")["cases"]
     checks = []
     for index, unit in enumerate(contract["units"]):
-        gap = index == 0 and ((not final and INITIAL_GAP) or (final and not FINAL_PASS))
+        gap = index < INITIAL_GAP_COUNT and ((not final and INITIAL_GAP) or (final and not FINAL_PASS))
         checks.append({"id": unit["id"], "status": "gap" if gap else "covered",
                        "case_ids": [] if gap else [row["用例编号"] for row in cases],
-                       "reason": "缺少优惠与赠课只读保留场景" if gap else "已核对原文与断言"})
+                       "reason": (f"缺口{index + 1}：" + "核验明细" * 80) if gap else "已核对原文与断言"})
     verdict = {"mode": "full", "contract_sha256": audit["contract_sha256"],
                "cases_sha256": audit["cases_sha256"], "checks": checks}
     (folder / "independent_review.json").write_text(json.dumps(verdict, ensure_ascii=False))
@@ -80,6 +85,7 @@ if "独立复核 projects/" in prompt:
 
 if "平台自动发起第 1 轮" in prompt:
     log("repair")
+    Path(REPAIR_PROMPT).write_text(prompt)
     rows = [{"用例编号": "A001", "备注": "【冒烟】", "用例标题": "夹具完整设计", "操作步骤": ["核对夹具"], "预期结果": ["明确断言"]},
             {"用例编号": "A002", "备注": "", "用例标题": "补充优惠赠课只读保留", "操作步骤": ["无权限重提"], "预期结果": ["只读保留"]}]
     sys.path[:0] = TEST_PATHS
@@ -100,7 +106,10 @@ write(root, project, None)
         str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]))
             .replace("INCREMENTAL_PASS", repr(pass_after_repair))
             .replace("FINAL_PASS", repr(final_pass))
-            .replace("INITIAL_GAP", repr(initial_gap)))
+            .replace("INITIAL_GAP_COUNT", repr(initial_gap_count))
+            .replace("INITIAL_GAP", repr(initial_gap))
+            .replace("OMIT_FIRST_INDEPENDENT", repr(omit_first_independent))
+            .replace("REPAIR_PROMPT", repr(str(repair_prompt))))
     script.chmod(0o700)
     return script, calls
 
@@ -254,6 +263,42 @@ async def test_passing_first_full_review_does_not_repeat_full_review(tmp_path, m
     assert current["status"] == "blocked"
     assert current["result"]["reviewPreflight"]["state"] == "awaiting_start"
     assert {c["id"] for c in casework.dossier(store, tid)["cases"]} == {"A001"}
+
+
+@pytest.mark.anyio
+async def test_missing_independent_verdict_retries_without_using_repair_round(tmp_path, monkeypatch):
+    monkeypatch.delenv("CHUANGLIAN_INDEPENDENT_REVIEW", raising=False)
+    store = Store(tmp_path / "data")
+    tid = ticket(store)
+    runner = Runner(store)
+    runner.binary, calls = repair_driver(
+        tmp_path, pass_after_repair=True, initial_gap=False, omit_first_independent=True)
+    job, lease = store.claim()
+    await runner.execute(job, lease)
+    assert calls.read_text().splitlines() == ["design", "independent", "independent"]
+    current = store.all()[0]
+    assert current["status"] == "blocked"
+    assert current["result"]["reviewPreflight"]["state"] == "awaiting_start"
+    assert {c["id"] for c in casework.dossier(store, tid)["cases"]} == {"A001"}
+
+
+@pytest.mark.anyio
+async def test_repair_prompt_receives_every_independent_gap(tmp_path, monkeypatch):
+    monkeypatch.delenv("CHUANGLIAN_INDEPENDENT_REVIEW", raising=False)
+    store = Store(tmp_path / "data")
+    tid = ticket(store)
+    runner = Runner(store)
+    runner.binary, calls = repair_driver(tmp_path, pass_after_repair=True, initial_gap_count=2)
+    job, lease = store.claim()
+    await runner.execute(job, lease)
+    assert "repair" in calls.read_text().splitlines()
+    prompt = (tmp_path / "repair-prompt.txt").read_text()
+    run = next((store.directory / "runs").iterdir())
+    contract = json.loads((run / "projects" / f"qa-{tid}" / "artifacts/coverage_contract.json").read_text())
+    assert contract["units"][0]["id"] in prompt
+    assert contract["units"][1]["id"] in prompt
+    assert "全部缺口章节" in prompt
+    assert "缺口1：" in prompt and "缺口2：" in prompt
 
 
 def test_new_reply_without_approved_cases_only_requires_declared_case_ids(tmp_path):

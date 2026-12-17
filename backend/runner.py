@@ -28,6 +28,11 @@ WAIT_FOR_REPLY_GRACE = 30
 REPORT_RULE = """测试报告仅在同一阶段的全部用例均有实测结论（已通过或未通过）之后生成。阻塞、待执行以及缺少逐条回传的用例都没有执行完。用例选择、单条执行和局部复测仅交回执行结果、证据和缺陷，不生成 HTML 报告或报告交付包。保留批次对账数据，供后续合并。"""
 INDEPENDENT_LOG_PREFIXES = ("independent", "independent-incremental", "independent-final")
 
+
+class IndependentReviewOutputError(ValueError):
+    """The independent reviewer returned without a valid, usable verdict."""
+
+
 COVERAGE_INSTRUCTIONS = """设计与评审遵循下列平台覆盖约定；所选 Skill 含 references/coverage-audit.md 时同时读取。
 coverage_contract.json 是执行器根据本单全部附件、摘要、已确认口径与已有编号生成的冻结清单；禁止删减或改写。
 先逐个原始章节拆解规则，再对 normal/boundary/invalid/state/permission/pagination/recovery 七维度列具体取值；逐类型、逐入口、阈值前/等于/后、首屏/未加载页、成功/失败/重试不能仅写“覆盖边界”。
@@ -846,6 +851,8 @@ class Runner:
             if not contract or not contract.get("independent_review"):
                 return None
             folder = root / "projects" / project / "artifacts"
+            gaps_path = folder / "independent_review-gaps.json"
+            gaps_path.unlink(missing_ok=True)
             audit = read_json(root, folder / "coverage_audit.json")
             coverage_audit.validate(contract, audit, rows, root)
             if read_json(root, folder / "coverage_contract.json") != contract:
@@ -865,42 +872,75 @@ class Runner:
                     encoding="utf-8",
                 )
                 delta_path = folder / "independent_review-delta.json"
-                delta_path.unlink(missing_ok=True)
-                await invoke(f"""增量独立复核 projects/{project}，只检查本次受影响的需求章节，不重复全量复核。
+                prompt = f"""增量独立复核 projects/{project}，只检查本次受影响的需求章节，不重复全量复核。
 先读取 artifacts/independent_review-delta-input.json、artifacts/independent_review-baseline.json、artifacts/coverage_contract.json、artifacts/coverage_audit.json、原始资料和已确认答复，再核对 cases/test_cases.json 中本次新增、修改、移除及关联用例的步骤与真实预期。不得执行业务或修改已有材料。
-只写 projects/{project}/artifacts/independent_review-delta.json，包含 mode="incremental"、base_cases_sha256、contract_sha256、cases_sha256（使用 qa_coverage.digest 与 design_digest）和 checks 数组。checks 只对 delta-input.json 中 affected_unit_ids 的每个 id 恰好返回一项，包含 id、status、case_ids 和 reason；未受影响章节不要重写。覆盖充分写 covered，遗漏或证据不足写 gap 并说明需补的场景，已获批准的排除写 excluded。""",
-                             review_only=True, log_prefix="independent-incremental", phase_label="增量覆盖复核")
-                if process.returncode:
-                    raise ValueError("增量独立复核执行失败")
-                current = casefiles.native_rows(root, design_file, "cases", project)
-                if coverage_audit.digest([read_json(root, folder / "coverage_audit.json"), current]) != signature:
-                    raise ValueError("增量独立复核期间用例或覆盖关系发生变化")
-                return coverage_audit.merge_incremental_review(
-                    contract, rows, baseline, read_json(root, delta_path), focus
-                )
+只写 projects/{project}/artifacts/independent_review-delta.json，包含 mode="incremental"、base_cases_sha256、contract_sha256、cases_sha256（使用 qa_coverage.digest 与 design_digest）和 checks 数组。checks 只对 delta-input.json 中 affected_unit_ids 的每个 id 恰好返回一项，包含 id、status、case_ids 和 reason；未受影响章节不要重写。覆盖充分写 covered，遗漏或证据不足写 gap 并说明需补的场景，已获批准的排除写 excluded。"""
+                output_error = None
+                for attempt in range(2):
+                    delta_path.unlink(missing_ok=True)
+                    await invoke(prompt, review_only=True, log_prefix="independent-incremental",
+                                 phase_label="增量覆盖复核")
+                    if process.returncode:
+                        raise ValueError("增量独立复核执行失败")
+                    current = casefiles.native_rows(root, design_file, "cases", project)
+                    if coverage_audit.digest([read_json(root, folder / "coverage_audit.json"), current]) != signature:
+                        raise ValueError("增量独立复核期间用例或覆盖关系发生变化")
+                    try:
+                        return coverage_audit.merge_incremental_review(
+                            contract, rows, baseline, read_json(root, delta_path), focus
+                        )
+                    except ValueError as exc:
+                        if "增量独立复核发现遗漏" in str(exc):
+                            raise
+                        output_error = IndependentReviewOutputError(f"增量独立复核结果无效：{exc}")
+                    if attempt == 0:
+                        logging.getLogger(__name__).warning("增量复核未产出有效结果，自动重试一次：%s", output_error)
+                        continue
+                    raise output_error
 
             verdict = folder / "independent_review.json"
-            verdict.unlink(missing_ok=True)
             label = "冻结前全量复核" if final else "独立复核"
             suffix = "（冻结前全量复核）" if final else ""
-            await invoke(f"""独立复核 projects/{project} 的全量测试设计{suffix}。先按 artifacts/coverage_contract.json 的来源逐章读取原始资料和已确认答复，独立列出边界、权限、异常、状态、恢复场景，再核对 cases/test_cases.json 中的步骤与真实预期。不得执行业务或修改已有材料。
-只写 projects/{project}/artifacts/independent_review.json，包含 mode="full"、contract_sha256、cases_sha256（使用 qa_coverage.digest 与 design_digest）和 checks 数组。每个 contract.units 的 id 恰好一项，包含 id、status、case_ids 和 reason（原文依据及核验结论）。覆盖充分写 covered，遗漏或证据不足写 gap 并说明需补的场景，已获批准的排除写 excluded。""",
-                         review_only=True,
-                         log_prefix="independent-final" if final else "independent",
-                         phase_label=label)
-            if process.returncode:
-                raise ValueError(f"{label}执行失败")
-            current = casefiles.native_rows(root, design_file, "cases", project)
-            if coverage_audit.digest([read_json(root, folder / "coverage_audit.json"), current]) != signature:
-                raise ValueError(f"{label}期间用例或覆盖关系发生变化")
-            verdict_document = read_json(root, verdict)
-            if not isinstance(verdict_document, dict) or verdict_document.get("mode") not in (None, "full"):
-                raise ValueError(f"{label}结果模式无效")
-            gaps = coverage_audit.independent_gaps(contract, rows, verdict_document)
-            if gaps:
-                raise ValueError(f"{label}发现遗漏：" + "、".join(gaps)[:500])
-            reviewed_hash = coverage_audit.digest([audit, coverage_audit.design_digest(rows)])
-            return verdict_document
+            prompt = f"""独立复核 projects/{project} 的全量测试设计{suffix}。先按 artifacts/coverage_contract.json 的来源逐章读取原始资料和已确认答复，独立列出边界、权限、异常、状态、恢复场景，再核对 cases/test_cases.json 中的步骤与真实预期。不得执行业务或修改已有材料。
+只写 projects/{project}/artifacts/independent_review.json，包含 mode="full"、contract_sha256、cases_sha256（使用 qa_coverage.digest 与 design_digest）和 checks 数组。每个 contract.units 的 id 恰好一项，包含 id、status、case_ids 和 reason（原文依据及核验结论）。覆盖充分写 covered，遗漏或证据不足写 gap 并说明需补的场景，已获批准的排除写 excluded。"""
+            output_error = None
+            for attempt in range(2):
+                verdict.unlink(missing_ok=True)
+                await invoke(prompt, review_only=True,
+                             log_prefix="independent-final" if final else "independent",
+                             phase_label=label)
+                if process.returncode:
+                    raise ValueError(f"{label}执行失败")
+                current = casefiles.native_rows(root, design_file, "cases", project)
+                if coverage_audit.digest([read_json(root, folder / "coverage_audit.json"), current]) != signature:
+                    raise ValueError(f"{label}期间用例或覆盖关系发生变化")
+                verdict_document = read_json(root, verdict)
+                if not isinstance(verdict_document, dict) or verdict_document.get("mode") not in (None, "full"):
+                    output_error = IndependentReviewOutputError(f"{label}未产出有效结果")
+                else:
+                    try:
+                        gaps = coverage_audit.independent_gaps(contract, rows, verdict_document)
+                    except (TypeError, ValueError, KeyError) as exc:
+                        output_error = IndependentReviewOutputError(f"{label}结果无效：{exc}")
+                    else:
+                        if gaps:
+                            gap_checks = [
+                                check for check in verdict_document.get("checks", [])
+                                if isinstance(check, dict) and check.get("status") == "gap"
+                            ]
+                            gaps_path.write_text(json.dumps({
+                                "mode": "full",
+                                "contract_sha256": verdict_document.get("contract_sha256"),
+                                "cases_sha256": verdict_document.get("cases_sha256"),
+                                "checks": gap_checks,
+                            }, ensure_ascii=False, indent=2), encoding="utf-8")
+                            raise ValueError(f"{label}发现遗漏（{len(gaps)} 项）：" + "；".join(gaps)[:500])
+                        reviewed_hash = coverage_audit.digest([audit, coverage_audit.design_digest(rows)])
+                        return verdict_document
+                if attempt == 0:
+                    logging.getLogger(__name__).warning("%s未产出有效结果，自动重试一次：%s", label, output_error)
+                    continue
+                raise output_error
 
         def check_coverage(rows, *, require_independent=True, capture=True):
             casefiles.check_case_types(job["kind"], rows)
@@ -949,6 +989,8 @@ class Runner:
                 return rows, pack, await verify(rows, skip_independent), None
             except requirement_qa.ExecutionBlocked:
                 raise
+            except IndependentReviewOutputError as exc:
+                return rows, pack, None, f"{exc}；已自动重试独立复核 1 次，未消耗用例补充轮次"
             except (ValueError, TypeError, KeyError, OSError) as first:
                 if process and process.returncode not in (0, None):
                     raise
@@ -965,9 +1007,32 @@ class Runner:
                             baseline = candidate
                         except (TypeError, ValueError, KeyError):
                             baseline = None
+                failure_details = str(first)[:6000]
+                gap_document = read_json(root, folder / "independent_review-gaps.json")
+                if isinstance(gap_document, dict) and isinstance(gap_document.get("checks"), list):
+                    gap_checks = [
+                        item for item in gap_document["checks"]
+                        if isinstance(item, dict) and item.get("id")
+                    ]
+                    if gap_checks:
+                        ids = "、".join(str(item["id"]) for item in gap_checks)
+                        lines = []
+                        for item in gap_checks:
+                            reason = str(item.get("reason") or "").strip()
+                            line = f"- {item['id']}: {reason[:1200]}"
+                            if lines and sum(len(entry) + 1 for entry in lines) + len(line) > 20000:
+                                lines.append(f"- 其余 {len(gap_checks) - len(lines)} 项请直接读取 artifacts/independent_review-gaps.json")
+                                break
+                            lines.append(line)
+                        failure_details = (
+                            f"独立复核发现 {len(gap_checks)} 项缺口，必须全部关闭，禁止只处理前几项。\n"
+                            f"全部缺口章节：{ids}\n"
+                            "逐项依据：\n" + "\n".join(lines)
+                        )
                 repair_prompt = f"""上一轮用例评审未通过，平台自动发起第 1 轮（也是唯一一轮）用例补充。
-评审未通过原因：{str(first)[:2000]}
-请先读取 submission.json、原始需求与原型资料、artifacts/questions.json、现有 cases/test_cases.json、artifacts/coverage_audit.json、artifacts/independent_review.json（如有）和影响分析文件。
+评审未通过原因：
+{failure_details}
+请先读取 submission.json、原始需求与原型资料、artifacts/questions.json、现有 cases/test_cases.json、artifacts/coverage_audit.json、artifacts/independent_review.json（如有）、artifacts/independent_review-gaps.json（如有）和影响分析文件。
 只针对失败原因中的覆盖缺口或校验错误补充、修订用例及覆盖映射：保留已有有效用例的编号、步骤和断言，不重复添加已覆盖场景，不删除无关覆盖，不编造需求；发现新的未明确需求仍写入 questions.json 并阻塞，不执行任何业务测试。
 完成后同步更新 coverage_audit.json、必要的 impact_analysis.json/md 和用例 Excel，并使用 qa_coverage 自检。"""
                 try:
