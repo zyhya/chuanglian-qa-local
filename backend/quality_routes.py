@@ -50,6 +50,11 @@ class Selection(BaseModel):
     tags: list[Short] = Field(default_factory=list, max_length=30)
 
 
+class SmokeFlag(BaseModel):
+    code: Short
+    smoke: bool
+
+
 class Confirmation(BaseModel):
     token: str = Field(pattern="^[a-f0-9]{64}$")
 
@@ -322,6 +327,24 @@ def routes(same_origin, require_user):
                 db, tid, [r.model_dump() for r in body.rows], body.action, body.resume,
                 store=request.app.state.store,
             )
+
+    @api.post("/tickets/{tid}/review/smoke", dependencies=write)
+    def toggle_smoke(tid: int, body: SmokeFlag, request: Request):
+        store = request.app.state.store
+        with errors(), q.transaction(store, True) as db:
+            row = next((item for item in q.review_rows(db, tid) if item["code"] == body.code), None)
+            if not row:
+                raise KeyError(body.code)
+            definition = dict(row["definition"])
+            definition["备注"] = q.with_smoke_flag(definition.get("备注"), body.smoke)
+            already = q.smoke_marked(row["definition"].get("备注")) == body.smoke
+            if not already:
+                q.review(
+                    db, tid,
+                    [{"code": body.code, "token": row["token"], "definition": definition}],
+                    "edit", False, store=store,
+                )
+            return {"changed": not already, "code": body.code, "smoke": body.smoke}
 
     @api.post("/tickets/{tid}/review/save", dependencies=write)
     def save_approved(tid: int, body: Selection, request: Request):

@@ -141,6 +141,26 @@ def signature(row):
     return digest(semantic(row))
 
 
+def remark_text(remark) -> str:
+    if isinstance(remark, list):
+        return "\n".join(str(item) for item in remark)
+    return "" if remark is None else str(remark)
+
+
+def smoke_marked(remark) -> bool:
+    return remark_text(remark).startswith("【冒烟】")
+
+
+def with_smoke_flag(remark, enabled: bool) -> str:
+    """Toggle the workflow smoke marker while preserving the rest of the note."""
+    marker = "【冒烟】"
+    text = remark_text(remark)
+    marked = smoke_marked(text)
+    if enabled:
+        return text if marked else marker + text
+    return text[len(marker):] if marked else text
+
+
 def active(db, tid):
     return bool(
         db.execute(

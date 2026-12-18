@@ -4,7 +4,7 @@ import { Archive, ArrowUpDown, ListChecks, Plus, Search, Upload } from "lucide-v
 import Modal from "./Modal.vue";
 import CaseDataPlan from "./CaseDataPlan.vue";
 import TicketCaseImport from "./TicketCaseImport.vue";
-import { priorityClass, priorityLabel, sortByPriority, type PriorityOrder } from "./caseMeta";
+import { isSmoke, priorityClass, priorityLabel, sortByPriority, type PriorityOrder } from "./caseMeta";
 import type { Space, Ticket } from "./tickets";
 import type { Catalog } from "./catalog";
 import {
@@ -12,6 +12,7 @@ import {
   saveApproved,
   loadReview,
   decide,
+  setCaseSmoke,
   text,
   type ReviewRow,
   type ReviewBook,
@@ -233,6 +234,24 @@ async function act(action: "edit" | "revise" | "resume") {
     busy.value = false;
   }
 }
+
+async function toggleSmoke(row: ReviewRow) {
+  if (busy.value || b.value?.active) return;
+  busy.value = true;
+  err.value = notice.value = "";
+  const target = !isSmoke(row.definition);
+  try {
+    await setCaseSmoke(p.space, p.ticket, row.code, target);
+    notice.value = target
+      ? `已将 ${row.code} 标记为冒烟用例，增量复核通过后生效。`
+      : `已取消 ${row.code} 的冒烟标记，增量复核通过后生效。`;
+    refresh.value++;
+  } catch (e) {
+    err.value = (e as Error).message;
+  } finally {
+    busy.value = false;
+  }
+}
 </script>
 <template>
   <section class="ticket-case-body" aria-label="用例评审">
@@ -371,8 +390,13 @@ async function act(action: "edit" | "revise" | "resume") {
             <td class="case-name-cell"><span class="case-title">{{ r.definition["用例标题"] }}</span><code>{{ r.code }}</code></td>
             <td class="case-priority-cell"><span class="priority-badge" :class="priorityClass(r.definition)">{{ priorityLabel(r.definition) }}</span></td>
             <td class="case-status-cell"><span class="case-chip" :class="r.decision === 'approved' ? 'positive' : 'warning'">{{ reviewLabel(r) }}</span></td>
-            <td class="case-action-cell"><button class="text-btn" :aria-label="(b.active ? '查看 ' : '查看 / 修改 ') + r.code"
-              @click="edit(r)">{{ b.active ? "查看" : "查看 / 修改" }}</button></td>
+            <td class="case-action-cell"><div class="case-row-actions">
+              <button class="text-btn" :aria-label="(b.active ? '查看 ' : '查看 / 修改 ') + r.code"
+                @click="edit(r)">{{ b.active ? "查看" : "查看 / 修改" }}</button>
+              <button v-if="!b.active" type="button" class="text-btn" :disabled="busy"
+                :aria-label="(isSmoke(r.definition) ? '取消冒烟 ' : '标记冒烟 ') + r.code"
+                @click="toggleSmoke(r)">{{ isSmoke(r.definition) ? "取消冒烟" : "标记冒烟" }}</button>
+            </div></td>
           </tr></tbody>
         </table>
         <div v-if="!visibleRows.length" class="case-list-empty" role="status">

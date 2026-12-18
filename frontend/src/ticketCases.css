@@ -100,7 +100,7 @@
 .ticket-case-table .case-scope-cell { width: clamp(82px, 14cqi, 176px); }
 .ticket-case-table .case-status-cell { width: 160px; text-align: left; }
 .ticket-case-table:where(:not(.review-table)) .case-status-cell { width: clamp(140px, 18cqi, 224px); }
-.ticket-case-table .case-action-cell { width: calc(9rem + var(--case-gutter)); padding-right: var(--case-gutter); text-align: left; }
+.ticket-case-table .case-action-cell { width: calc(11rem + var(--case-gutter)); padding-right: var(--case-gutter); text-align: left; }
 .case-row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 16px; }
 .case-row-actions .text-btn { min-height: 32px; padding-inline: 0; white-space: nowrap; }
 .manual-decision-body > p { margin:0 0 12px; }
@@ -118,7 +118,7 @@
 .manual-batch-list li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .manual-batch-list code { margin-right: 8px; font-size: 12px; color: var(--muted); }
 .manual-batch-list .case-chip { flex: none; }
-.ticket-case-table.review-table .case-action-cell { width: 108px; text-align: right; }
+.ticket-case-table.review-table .case-action-cell { width: 168px; text-align: right; }
 .ticket-case-table .picked { background: #f7f6fe; }
 .case-name-cell { overflow-wrap: anywhere; }
 .case-title-button, .case-title { text-align: left; font-weight: 550; line-height: 1.45; }

@@ -319,3 +319,64 @@ async def test_successful_incremental_review_becomes_next_baseline(tmp_path, mon
         assert db.execute("SELECT max(version) FROM qa_review_baselines WHERE ticket=?", (tid,)).fetchone()[0] == 3
         assert db.execute("SELECT source FROM qa_approvals WHERE ticket=? AND code='A001'", (tid,)).fetchone()[0] == "two-rounds"
         assert next(row for row in quality.review_rows(db, tid) if row["code"] == "B001")["definition"]["预期结果"] == ["第二次增量修改"]
+
+
+def test_smoke_flag_round_trip_preserves_remark():
+    assert quality.with_smoke_flag("", True) == "【冒烟】"
+    assert quality.with_smoke_flag("核心回归", True) == "【冒烟】核心回归"
+    assert quality.with_smoke_flag("【冒烟】核心回归", True) == "【冒烟】核心回归"
+    assert quality.with_smoke_flag("【冒烟】核心回归", False) == "核心回归"
+    assert quality.with_smoke_flag(["【冒烟】", "核心回归"], False) == "\n核心回归"
+
+
+@pytest.mark.anyio
+async def test_smoke_marker_api_toggles_only_requested_case(platform):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from coverage_fixture import record_resolved_review
+    client, store = platform
+    rows = [_row("A001", "核心创建", "创建成功并回查", smoke=True), _row("B001", "普通校验", "修改成功并回查")]
+    project = store.save_entry("projects", {"name": "冒烟标记", "enabled": True, "description": ""})
+    payload = fields(project) | product_scope(store, project, "https://smoke.example.test")
+    tid = store.create(str(uuid4()), payload)["id"]
+    record_resolved_review(store, tid)
+    root, contract, audit, verdict, matrix = _write_run(store, tid, rows)
+    with quality.transaction(store, True) as db:
+        casework.persist(db, tid, 0, {"cases": rows})
+        quality.record_reviewed_cases(db, tid, rows)
+        quality.capture_coverage(db, tid, contract, audit)
+        db.execute("UPDATE qa_review_context SET checkpoint=? WHERE ticket=?", (root.name, tid))
+        db.execute("UPDATE tickets SET status='blocked',dispatchPhase='review',lease=NULL,result=?,updated=? WHERE id=?", (json.dumps({"awaitingQA": True, "note": "待开始测试"}), now(), tid))
+    review_incremental.capture_full(store, tid, root, f"qa-{tid}")
+    headers = {"X-QA-Client": "workspace"}
+    assert (await client.post("/api/auth/login", headers=headers, json={"username": "admin", "password": "fixture-password"})).is_success
+    first = await client.post(f"/api/tickets/{tid}/review/smoke", headers=headers, json={"code": "B001", "smoke": True})
+    assert first.status_code == 200 and first.json()["changed"] is True
+    with quality.transaction(store) as db:
+        after = {row["code"]: row for row in quality.review_rows(db, tid)}
+        assert after["B001"]["definition"]["备注"] == "【冒烟】"
+        assert after["B001"]["decision"] == "pending"
+        assert after["A001"]["decision"] == "approved"
+    again = await client.post(f"/api/tickets/{tid}/review/smoke", headers=headers, json={"code": "B001", "smoke": True})
+    assert again.status_code == 200 and again.json()["changed"] is False
+    removed = await client.post(f"/api/tickets/{tid}/review/smoke", headers=headers, json={"code": "A001", "smoke": False})
+    assert removed.status_code == 200 and removed.json()["changed"] is True
+    with quality.transaction(store) as db:
+        after = {row["code"]: row for row in quality.review_rows(db, tid)}
+        assert after["A001"]["definition"]["备注"] == ""
+        assert after["A001"]["decision"] == "pending"
+
+
+def test_full_execution_order_is_high_medium_low_with_stable_ties():
+    from backend import regression
+    rows = [
+        {"用例编号": "L1", "优先级": "低", "备注": ""},
+        {"用例编号": "U1", "备注": ""},
+        {"用例编号": "H1", "优先级": "高", "备注": ""},
+        {"用例编号": "M1", "优先级": "中", "备注": ""},
+        {"用例编号": "H2", "优先级": "高", "备注": ""},
+        {"用例编号": "MAN", "优先级": "高", "备注": "【手动执行】"},
+    ]
+    auto, smoke = regression.split(rows)
+    assert [row["用例编号"] for row in smoke] == []
+    assert [row["用例编号"] for row in regression.execution_order(auto)] == ["H1", "H2", "M1", "L1", "U1"]

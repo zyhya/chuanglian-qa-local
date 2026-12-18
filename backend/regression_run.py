@@ -151,12 +151,15 @@ async def execute(root, job, definitions, instructions, invoke, stage, previous,
                   smoke_only=False, prepare=None, verify_preparation=None, grouped=False, scripts=None, redact=None):
     project = f"qa-{job['id']}"
     auto, smoke = regression.split(definitions)
+    ordered_auto = regression.execution_order(auto)
     folder = root / "reports" / project
     smoke_id = project + "-smoke"
     final_id = project + "-regression"
     prior = []
     smoke_dir = folder / smoke_id
-    phases = ([("smoke", smoke, smoke_id)] if smoke else []) + [("regression", auto, final_id)]
+    # Smoke is always released first in its original order. Only after every smoke
+    # case passes does the full phase execute the remaining cases high→medium→low.
+    phases = ([("smoke", smoke, smoke_id)] if smoke else []) + [("regression", ordered_auto, final_id)]
     if smoke_only:
         # Additional cases from explicitly selected regression suites are part of this batch.
         phases = [("smoke", auto, smoke_id)]

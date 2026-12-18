@@ -5,7 +5,7 @@ import Modal from "./Modal.vue";
 import BlockReason from "./BlockReason.vue";
 import { explainBlockReason } from "./blockReasons";
 import ExecutionHistory from "./ExecutionHistory.vue";
-import { priorityClass, priorityLabel, sortByPriority, type PriorityOrder } from "./caseMeta";
+import { isSmoke, priorityClass, priorityLabel, sortByPriority, type PriorityOrder } from "./caseMeta";
 import { reportFileUrl, type BatchReport } from "./executionReports";
 import { api } from "./api";
 import { createUuid } from "./uuid";
@@ -20,7 +20,7 @@ import {
 
 import { canManuallyPass, caseOutcomeDetails, caseResult, dataPlanModes, manualPassNote, type Activity, type Case, type CaseBook, type DataRequirement, type ManualCaseTarget, type Outcome, type Run } from "./casework";
 import PreflightPanel from "./PreflightPanel.vue";
-import { changed } from "./quality";
+import { changed, setCaseSmoke } from "./quality";
 import { changeDemoManualPass, demoCaseBook, recordDemoBatch, exportDemoRecords, ticketStorageKey } from "./demoDossier";
 const props = defineProps<{
   ticket: Ticket;
@@ -57,6 +57,7 @@ const manualRemark = ref("");
 const manualError = ref("");
 const manualNotice = ref("");
 const savingManual = ref(false);
+const smokeBusy = ref("");
 const preflightOpen = ref(false);
 const url = () => "tickets/" + props.ticket.id;
 const active = (status: Status) => status === "queued" || status === "running";
@@ -76,6 +77,7 @@ const executionLocked = computed(() => locked.value || Boolean(props.ticket.resu
 const occupied = computed(
   () => new Set(activeRuns.value.flatMap((r) => r.caseIds)),
 );
+const caseEditingLocked = computed(() => locked.value || activeRuns.value.length > 0);
 const liveRows = computed(() => {
   const rows = new Map<string, Outcome>();
   for (const o of activity.value?.primary ?? []) rows.set(o.case_id, o);
@@ -146,6 +148,23 @@ function canExecute(c: Case) {
 }
 function canPass(c: Case) {
   return !locked.value && !occupied.value.has(c.id) && canManuallyPass(c);
+}
+async function toggleSmoke(c: Case) {
+  if (props.readOnly || caseEditingLocked.value || smokeBusy.value || props.ticket.sourceTicketId) return;
+  smokeBusy.value = c.id;
+  error.value = "";
+  const target = !isSmoke(c.definition);
+  try {
+    await setCaseSmoke(props.space, props.ticket, c.id, target);
+    manualNotice.value = target
+      ? `已将 ${c.id} 标记为冒烟用例，需提交增量复核后生效。`
+      : `已取消 ${c.id} 的冒烟标记，需提交增量复核后生效。`;
+    await load();
+  } catch (e) {
+    error.value = (e as Error).message;
+  } finally {
+    smokeBusy.value = "";
+  }
 }
 function openManualDecision(c?: Case) {
   if (props.readOnly || savingManual.value || submitting.value || locked.value) return;
@@ -462,6 +481,7 @@ onBeforeUnmount(() => {
             </a>
           </div>
         </div>
+        <p v-if="book.cases.length" class="field-help">自动执行顺序：冒烟用例全部通过后，剩余用例按 高 → 中 → 低 → 未标注 执行，同优先级保持列表顺序；手动或暂缓用例不进入自动批次。</p>
         <div v-if="!readOnly && ticket.productId && book.cases.length && !locked && !ticket.result?.awaitingQA"
           v-show="preflightOpen" id="case-preflight">
           <PreflightPanel ref="checks" :space="space" :project-id="ticket.projectId" :product-id="ticket.productId"
@@ -547,6 +567,9 @@ onBeforeUnmount(() => {
                   :disabled="submitting || !canExecute(c)" @click="submit('execute', [c.id])">执行</button>
                 <button v-if="manualAction(c)" type="button" class="text-btn" :aria-label="manualAction(c) + ' ' + c.id"
                   :disabled="submitting || locked || occupied.has(c.id)" @click="openManualDecision(c)">{{ manualAction(c) }}</button>
+                <button v-if="!ticket.sourceTicketId" type="button" class="text-btn" :disabled="Boolean(smokeBusy) || caseEditingLocked"
+                  :aria-label="(isSmoke(c.definition) ? '取消冒烟 ' : '标记冒烟 ') + c.id"
+                  @click="toggleSmoke(c)">{{ isSmoke(c.definition) ? "取消冒烟" : "标记冒烟" }}</button>
               </div></td>
             </tr></tbody>
           </table>

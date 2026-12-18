@@ -26,3 +26,16 @@ export function sortByPriority<T>(rows: T[], order: PriorityOrder, definition: (
     .sort((left, right) => (left.rank - right.rank) * direction || left.index - right.index)
     .map((item) => item.row);
 }
+
+export function smokeRemark(remark: unknown, enabled: boolean) {
+  const text = Array.isArray(remark) ? remark.map(String).join("\n") : String(remark ?? "");
+  const marker = "【冒烟】";
+  if (enabled) return text.startsWith(marker) ? text : marker + text;
+  return text.startsWith(marker) ? text.slice(marker.length) : text;
+}
+
+export function isSmoke(definition?: Definition) {
+  const raw = definition?.["备注"];
+  const text = Array.isArray(raw) ? raw.map(String).join("\n") : String(raw ?? "");
+  return text.startsWith("【冒烟】");
+}

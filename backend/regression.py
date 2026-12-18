@@ -51,6 +51,17 @@ def split(rows):
     return auto, [r for r in auto if r.get("备注", "").startswith("【冒烟】")]
 
 
+def execution_order(rows):
+    """Keep the user's order inside each priority: high, medium, low, unmarked."""
+    ranks = {"高": 0, "中": 1, "低": 2}
+    return [
+        row for _, row in sorted(
+            enumerate(rows),
+            key=lambda item: (ranks.get(str(item[1].get("优先级") or "").strip(), 3), item[0]),
+        )
+    ]
+
+
 def source(db, tid):
     payload = json.loads(quality.ticket_row(db, tid)["payload"])
     if not payload.get("productId") or not payload.get("testEnvironments"):

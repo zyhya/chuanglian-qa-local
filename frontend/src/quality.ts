@@ -4,6 +4,7 @@ import type { Acceptance, Ticket, Space } from "./tickets";
 import type { Case, Outcome } from "./casework";
 import { api } from "./api";
 import { demoCaseBook, demoCases, demoExecutionBlock } from "./demoDossier";
+import { isSmoke, smokeRemark } from "./caseMeta";
 
 export type Definition = Record<string, any>;
 export type Revision = {
@@ -659,6 +660,26 @@ export async function decide(
   }
   write(t.id, d);
   return {};
+}
+
+export async function setCaseSmoke(
+  space: Space,
+  t: Ticket,
+  code: string,
+  smoke: boolean,
+): Promise<{ changed?: boolean; smoke?: boolean }> {
+  if (space === "team") {
+    const result = await api("tickets/" + t.id + "/review/smoke", "POST", { code, smoke });
+    changed.value++;
+    return result as { changed?: boolean; smoke?: boolean };
+  }
+  const current = demoReview(t);
+  const row = current.cases.find((item) => item.code === code);
+  if (!row) throw Error("用例不存在或已变化，请刷新后重试。");
+  if (isSmoke(row.definition) === smoke) return { changed: false, smoke };
+  const definition = { ...JSON.parse(JSON.stringify(row.definition)), 备注: smokeRemark(row.definition["备注"], smoke) };
+  await decide(space, t, "edit", [{ code, token: row.token, definition }], false);
+  return { changed: true, smoke };
 }
 export type TicketImportAction = "new" | "update" | "unchanged" | "merged" | "conflict" | "unmapped";
 export type TicketImportRow = {
