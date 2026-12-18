@@ -330,7 +330,7 @@ const filtered = computed(() => {
       .some(v => v.toLowerCase().includes(term))) return false;
     const awaitingStart = t.status === "blocked" && t.reviewPreflightState === "awaiting_start";
     const matchesExecution = selectedStatus === "all" || selectedStatus === t.executionStatus
-      || (selectedStatus === "running" && awaitingStart)
+      || (selectedStatus === "queued" && awaitingStart)
       || selectedStatus === ticketStatus(t.smokeOutcome ?? t.executionStatus, t.resultSuite);
     const checkAcceptance = failureFilter ? matchesExecution : selectedStatus === "passed" && !matchesExecution;
     if (checkAcceptance && (t.status === "failed" || t.status === "blocked")) {
@@ -371,7 +371,7 @@ watch(() => JSON.stringify([page.value, listRefresh.value, changed.value,
 const trendRecords = computed<TicketRow[]>(() => demo.value ? records.value.map(ticket => {
   const state = demoAcceptanceRows.value.get(ticket.id)?.state;
   if (state === "manual" || state === "retested") return { ...ticket, status: "passed" as const };
-  if (ticket.status === "blocked" && ticket.reviewPreflightState === "awaiting_start") return { ...ticket, status: "running" as const };
+  if (ticket.status === "blocked" && ticket.reviewPreflightState === "awaiting_start") return { ...ticket, status: "queued" as const };
   return ticket;
 }) : records.value);
 const visible = computed<TicketRow[]>(() => demo.value

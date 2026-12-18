@@ -7,7 +7,7 @@ const props = defineProps<{ ticket: TicketStatusDisplay; qaHref?: string; progre
 const smokeLabels = { passed: "冒烟通过", failed: "冒烟未通过", blocked: "冒烟阻塞" } as const;
 const originalLabel = computed(() => ticketStates[ticketStatus(props.ticket.status, props.ticket.resultSuite)]);
 const reviewPreflight = computed(() => props.ticket.reviewPreflight?.state ?? props.ticket.reviewPreflightState);
-const reviewPreflightLabel = computed(() => reviewPreflight.value === "awaiting_start" ? "执行中" : reviewPreflight.value ? reviewPreflightLabels[reviewPreflight.value] : "");
+const reviewPreflightLabel = computed(() => reviewPreflight.value === "awaiting_start" ? "待执行" : reviewPreflight.value ? reviewPreflightLabels[reviewPreflight.value] : "");
 const qaBadge = computed(() => {
   const { requirementQa, status } = props.ticket;
   if (!requirementQa) return;
@@ -52,7 +52,7 @@ const snapshot = computed(() => {
 <template>
   <a v-if="qaBadge && qaHref" :href="qaHref" class="badge" :class="qaBadge.tone" @click.stop><i />{{ qaBadge.label }}</a>
   <span v-else-if="qaBadge" class="badge" :class="qaBadge.tone"><i />{{ qaBadge.label }}</span>
-  <span v-else-if="reviewPreflight" class="badge" :class="reviewPreflight === 'checking' || reviewPreflight === 'awaiting_start' ? 'running' : 'blocked'">
+  <span v-else-if="reviewPreflight" class="badge" :class="reviewPreflight === 'checking' ? 'running' : reviewPreflight === 'awaiting_start' ? 'queued' : 'blocked'">
     <i />{{ reviewPreflightLabel }}
   </span>
   <StageHint v-else-if="snapshot" :snapshot="snapshot" :tone="snapshot.tone" />

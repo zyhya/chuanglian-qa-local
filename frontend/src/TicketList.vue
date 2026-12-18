@@ -90,6 +90,9 @@ function clearFilters() {
   search.value = "";
   filter.value = "all";
 }
+function actuallyRunning(ticket: TicketRow) {
+  return ticket.status === "running" && ticket.reviewPreflightState !== "awaiting_start";
+}
 </script>
 
 <template>
@@ -204,14 +207,14 @@ function clearFilters() {
               </template>
               <div v-else class="ticket-progress">
                 <StageHint :snapshot="progressById[ticket.id]" />
-                <div v-if="progressById[ticket.id].metric || ticket.status === 'running'" class="progress-track">
+                <div v-if="progressById[ticket.id].metric || actuallyRunning(ticket)" class="progress-track">
                   <progress :value="progressById[ticket.id].metric?.completed"
                     :max="progressById[ticket.id].metric?.total ?? 1"
                     :aria-label="progressById[ticket.id].stage"
                     :aria-valuetext="progressById[ticket.id].summary ?? '进行中，待回传总量'" />
                 </div>
                 <small v-if="progressById[ticket.id].summary">{{ progressById[ticket.id].summary }}</small>
-                <small v-else-if="ticket.status === 'running' && !progressById[ticket.id].metric">待回传完成量</small>
+                <small v-else-if="actuallyRunning(ticket) && !progressById[ticket.id].metric">待回传完成量</small>
                 <small v-else-if="ticket.dispatch?.reason">{{ [ticket.dispatch.reason, ticket.dispatch.blocker ? formatId(ticket.dispatch.blocker) : undefined].filter(Boolean).join(' · ') }}</small>
               </div>
             </td>
