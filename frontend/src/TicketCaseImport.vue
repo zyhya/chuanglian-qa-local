@@ -134,7 +134,13 @@ function featureName(id: string) {
 
 <style scoped>
 .template-links { display:flex; flex-wrap:wrap; gap:4px 16px; }
-.import-preview { max-height:32vh; overflow:auto; }
-.import-preview td { white-space:normal; word-break:break-word; }
+.import-preview { max-height:36vh; overflow:auto; border:1px solid var(--line); border-radius:7px; }
+.import-preview table { min-width:760px; table-layout:auto; }
+.import-preview th:nth-child(1), .import-preview td:nth-child(1) { width:76px; white-space:nowrap; }
+.import-preview th:nth-child(2), .import-preview td:nth-child(2) { min-width:220px; }
+.import-preview th:nth-child(3), .import-preview td:nth-child(3) { width:74px; white-space:nowrap; }
+.import-preview th:nth-child(4), .import-preview td:nth-child(4) { width:104px; white-space:nowrap; }
+.import-preview th:nth-child(5), .import-preview td:nth-child(5) { min-width:210px; }
+.import-preview td { white-space:normal; overflow-wrap:anywhere; vertical-align:top; }
 .import-preview small { display:block; margin-top:3px; color:var(--secondary); }
 </style>
