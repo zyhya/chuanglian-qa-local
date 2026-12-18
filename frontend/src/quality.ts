@@ -186,7 +186,7 @@ const catalogKey = "chuanglian.qa.demo.quality.library.v1";
 const ticketKey = (id: number) => "chuanglian.qa.demo.quality.ticket." + id;
 type DemoTicket = {
   drafts: Record<string, Definition>;
-  approvals: Record<string, { token: string; decision: string }>;
+  approvals: Record<string, { token: string; decision: string; source?: string }>;
   resumeAt: number;
   awaitingStart?: number;
   attempt: number;
@@ -509,7 +509,7 @@ export function demoReview(t: Ticket): ReviewBook {
             !d.drafts[code]
           ? "approved"
           : "pending";
-    return { code, definition: def, token: hash, decision };
+    return { code, definition: def, token: hash, decision, reviewSource: decision === "approved" ? known?.source ?? "" : "" };
   });
   const tree = demoFunctionTree(t, rows);
   const pending = rows.filter((row) => row.decision !== "approved");
@@ -680,6 +680,25 @@ export async function setCaseSmoke(
   const definition = { ...JSON.parse(JSON.stringify(row.definition)), 备注: smokeRemark(row.definition["备注"], smoke) };
   await decide(space, t, "edit", [{ code, token: row.token, definition }], false);
   return { changed: true, smoke };
+}
+
+export async function manualConfirmReview(space: Space, t: Ticket, note: string) {
+  if (space === "team") {
+    const result = await api("tickets/" + t.id + "/review/manual-confirm", "POST", { note });
+    changed.value++;
+    return result as { cases?: string[]; gaps?: number };
+  }
+  const current = demoReview(t);
+  if (current.active) throw Error("请等待当前任务结束");
+  const d = detail(t.id);
+  const pending = current.cases.filter((row) => row.decision !== "approved");
+  for (const row of pending) {
+    d.approvals[row.code] = { token: row.token, decision: "approved", source: "manual-confirm" };
+  }
+  d.awaitingStart = Date.now();
+  d.attempt = t.retryAt ?? t.created;
+  write(t.id, d);
+  return { cases: pending.map((row) => row.code), gaps: 0 };
 }
 export type TicketImportAction = "new" | "update" | "unchanged" | "merged" | "conflict" | "unmapped";
 export type TicketImportRow = {

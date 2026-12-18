@@ -6,6 +6,7 @@ import time
 from collections import Counter
 from contextlib import closing, contextmanager
 from hashlib import sha256
+from uuid import uuid4
 
 from . import casefiles, execution_reports, requirement_qa
 
@@ -292,6 +293,81 @@ def record_reviewed_cases(db, tid, definitions):
         WHERE qa_approvals.signature<>excluded.signature OR qa_approvals.decision<>'approved'""",
         [(tid, d["用例编号"], approval_token(d, questions), reviewed_at) for d in definitions],
     )
+
+
+def manually_confirmed(db, tid):
+    rows = review_rows(db, tid)
+    return bool(rows) and all(row["decision"] == "approved" for row in rows) and bool(
+        db.execute(
+            "SELECT 1 FROM qa_approvals WHERE ticket=? AND decision='approved' AND source='manual-confirm' LIMIT 1",
+            (tid,),
+        ).fetchone()
+    )
+
+
+def manual_confirm(db, tid, actor, note=""):
+    """Record a human override after the reviewer explicitly confirms known gaps."""
+    from . import review_preflight
+
+    ticket = ticket_row(db, tid)
+    if json.loads(ticket["payload"]).get("sourceTicketId"):
+        raise ValueError("回归单沿用来源提测单的用例，请在来源提测单处理。")
+    if active(db, tid):
+        raise ValueError("请等待本单当前任务结束后再确认。")
+    rows = review_rows(db, tid)
+    pending = [row for row in rows if row["decision"] != "approved"]
+    units, _ = coverage(db, tid)
+    gaps = [unit for unit in units if unit.get("gap")]
+    if not pending and not gaps:
+        raise ValueError("当前没有待评审用例或覆盖缺口。")
+    moment = stamp()
+    answers_now = answers(db, tid)
+    for row in pending:
+        definition = row["definition"]
+        db.execute(
+            """INSERT INTO ticket_cases(ticket_id,code,definition) VALUES(?,?,?)
+               ON CONFLICT(ticket_id,code) DO UPDATE SET definition=excluded.definition,outcome=NULL""",
+            (tid, row["code"], encode(definition)),
+        )
+        db.execute(
+            """INSERT OR REPLACE INTO qa_approvals(ticket,code,signature,decision,at,source)
+               VALUES(?,?,?,'approved',?,'manual-confirm')""",
+            (tid, row["code"], approval_token(definition, answers_now), moment),
+        )
+    if pending:
+        db.execute("DELETE FROM qa_design_drafts WHERE ticket=?", (tid,))
+    for unit in gaps:
+        unit["gap"] = False
+        unit["manuallyConfirmed"] = {
+            "by": str(actor), "at": moment, "note": str(note or "")[:2000],
+            "originalReason": str(unit.get("title") or unit.get("reason") or "")[:4000],
+        }
+    checkpoint = f"manual-{uuid4().hex[:12]}"
+    db.execute(
+        "UPDATE qa_review_context SET coverage=?,checkpoint=? WHERE ticket=?",
+        (encode(units), checkpoint, tid),
+    )
+    db.execute("DELETE FROM pending_case_review WHERE ticket_id=?", (tid,))
+    db.execute("UPDATE qa_review_state SET scope='' WHERE ticket=?", (tid,))
+    revision = uuid4().hex
+    db.execute(
+        """INSERT INTO review_preflights(ticket,checkpoint,batch,revision,fingerprint,manual)
+           VALUES(?,?,?,?,'','[]') ON CONFLICT(ticket) DO UPDATE SET
+             checkpoint=excluded.checkpoint,batch=excluded.batch,revision=excluded.revision,
+             fingerprint='',manual='[]',started=NULL,worker=NULL,passed=NULL""",
+        (tid, checkpoint, None, revision),
+    )
+    text = f"已人工确认通过评审，等待开发交付并开始测试。操作账号 {actor}，确认待评审用例 {len(pending)} 条、覆盖缺口 {len(gaps)} 项。"
+    result = {
+        "awaitingQA": True, "note": text, "files": [],
+        "reviewPreflight": {"state": "awaiting_start", "revision": revision, "checks": []},
+    }
+    db.execute(
+        """UPDATE tickets SET status='blocked',dispatchPhase='review',dispatchCheckpoint='',dispatchReady=0,
+           lease=NULL,heartbeat=NULL,updated=?,result=?,events=json_insert(events,'$[#]',json(?)) WHERE id=?""",
+        (moment, encode(result), encode({"at": moment, "text": text, "manualReview": {"actor": str(actor), "cases": [row["code"] for row in pending], "gaps": len(gaps), "note": str(note or "")[:2000]}}), tid),
+    )
+    return {"confirmed": True, "cases": [row["code"] for row in pending], "gaps": len(gaps), "state": "awaiting_start"}
 
 
 def coverage(db, tid):

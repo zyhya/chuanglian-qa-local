@@ -2002,7 +2002,14 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                 check_execution_authorized()
                 job["phase"] = "execution"
                 write_submission()
-            if not task and not direct and not after_full_design:
+            with closing(self.store.connect()) as db:
+                manual_confirmed = bool(job.get("businessReady") and quality.manually_confirmed(db, job["id"]))
+            if manual_confirmed:
+                approved_design = saved
+                check_execution_authorized()
+                job["phase"] = "execution"
+                write_submission()
+            if not task and not direct and not after_full_design and not manual_confirmed:
                 job["phase"] = "review"
                 write_submission()
                 review_job = job | {"caseTask": {"mode": "design"}}

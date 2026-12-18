@@ -380,3 +380,49 @@ def test_full_execution_order_is_high_medium_low_with_stable_ties():
     auto, smoke = regression.split(rows)
     assert [row["用例编号"] for row in smoke] == []
     assert [row["用例编号"] for row in regression.execution_order(auto)] == ["H1", "H2", "M1", "L1", "U1"]
+
+
+@pytest.mark.anyio
+async def test_manual_confirm_approves_pending_records_gaps_and_unlocks_gate(platform):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from coverage_fixture import record_resolved_review
+    from backend import requirement_qa
+    client, store = platform
+    rows = [_row("A001", "核心创建", "创建成功并回查", smoke=True), _row("B001", "普通校验", "修改成功并回查")]
+    project = store.save_entry("projects", {"name": "人工确认", "enabled": True, "description": ""})
+    payload = fields(project) | product_scope(store, project, "https://manual.example.test")
+    tid = store.create(str(uuid4()), payload)["id"]
+    record_resolved_review(store, tid)
+    root, contract, audit, verdict, matrix = _write_run(store, tid, rows)
+    with quality.transaction(store, True) as db:
+        casework.persist(db, tid, 0, {"cases": rows})
+        quality.record_reviewed_cases(db, tid, rows)
+        quality.capture_coverage(db, tid, contract, audit)
+        db.execute("UPDATE qa_review_context SET checkpoint=? WHERE ticket=?", (root.name, tid))
+        db.execute("UPDATE tickets SET status='blocked',dispatchPhase='review',lease=NULL,result=? WHERE id=?", (json.dumps({"awaitingQA": True, "note": "待开始"}), tid))
+    review_incremental.capture_full(store, tid, root, f"qa-{tid}")
+    _edit(store, tid, "B001", rows[1] | {"预期结果": ["修改后预期"]})
+    with quality.transaction(store, True) as db:
+        units, _ = quality.coverage(db, tid)
+        units.append({"id": "audit-error", "title": "存在覆盖缺口", "rules": [], "caseIds": [], "gap": True})
+        db.execute("UPDATE qa_review_context SET coverage=?,checkpoint='qa-1-failedrun' WHERE ticket=?", (quality.encode(units), tid))
+        db.execute("INSERT OR REPLACE INTO pending_case_review(ticket_id,review_id) VALUES(?,?)", (tid, 1))
+        db.execute("UPDATE tickets SET status='blocked',result=? WHERE id=?", (json.dumps({"awaitingQA": True, "note": "存在覆盖缺口"}), tid))
+    headers = {"X-QA-Client": "workspace"}
+    assert (await client.post("/api/auth/login", headers=headers, json={"username": "admin", "password": "fixture-password"})).is_success
+    response = await client.post(f"/api/tickets/{tid}/review/manual-confirm", headers=headers, json={"note": "已人工确认当前范围"})
+    assert response.status_code == 200, response.text
+    assert response.json()["cases"] == ["B001"] and response.json()["gaps"] == 1
+    with quality.transaction(store) as db:
+        after = {row["code"]: row for row in quality.review_rows(db, tid)}
+        assert after["B001"]["reviewSource"] == "manual-confirm"
+        quality.gate(db, tid)
+        assert not requirement_qa.execution_block(db, tid)
+        assert not db.execute("SELECT 1 FROM pending_case_review WHERE ticket_id=?", (tid,)).fetchone()
+        units, _ = quality.coverage(db, tid)
+        assert not any(unit.get("gap") for unit in units)
+        assert next(unit for unit in units if unit["id"] == "audit-error")["manuallyConfirmed"]["by"] == "admin"
+        assert quality.manually_confirmed(db, tid)
+        ticket = quality.ticket_row(db, tid)
+        assert ticket["status"] == "blocked" and json.loads(ticket["result"])["reviewPreflight"]["state"] == "awaiting_start"

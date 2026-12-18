@@ -13,6 +13,7 @@ import {
   loadReview,
   decide,
   setCaseSmoke,
+  manualConfirmReview,
   text,
   type ReviewRow,
   type ReviewBook,
@@ -38,6 +39,10 @@ const b = ref<ReviewBook>(),
   selectInitialized = ref(""),
   importOpen = ref(false),
   importFeatureId = ref(""),
+  manualOpen = ref(false),
+  manualReason = ref(""),
+  manualBusy = ref(false),
+  manualError = ref(""),
   check = ref<InstanceType<typeof PreflightPanel>>();
 const fields = [
   "用例标题",
@@ -89,13 +94,14 @@ watch(pageCount, (n) => {
 });
 const reviewed = computed(() => b.value?.cases.filter((r) => r.decision === "approved") ?? []);
 const pendingCount = computed(() => (b.value?.cases.length ?? 0) - reviewed.value.length);
+const gapCount = computed(() => b.value?.coverage.filter((unit) => unit.gap).length ?? 0);
 const selectable = computed(() => visibleRows.value.filter(r => r.decision === "approved"));
 const allSelected = computed(() => selectable.value.length > 0 && selectable.value.every(r => ids.value.includes(r.code)));
 function selectAll() {
   ids.value = allSelected.value ? [] : selectable.value.map(r => r.code);
 }
 function reviewLabel(r: ReviewRow) {
-  if (r.decision === "approved") return r.reviewSource === "two-rounds" ? "两轮评审通过" : "已评审";
+  if (r.decision === "approved") return r.reviewSource === "two-rounds" ? "两轮评审通过" : r.reviewSource === "manual-confirm" ? "人工确认通过" : "已评审";
   return r.decision === "returned" ? "已退回" : "待评审";
 }
 const functionStateLabel: Record<string, string> = {
@@ -252,6 +258,32 @@ async function toggleSmoke(row: ReviewRow) {
     busy.value = false;
   }
 }
+
+function openManualConfirm() {
+  manualReason.value = "";
+  manualError.value = "";
+  manualOpen.value = true;
+}
+
+async function confirmManualReview() {
+  if (manualBusy.value) return;
+  if (!manualReason.value.trim()) {
+    manualError.value = "请填写人工确认备注。";
+    return;
+  }
+  manualBusy.value = true;
+  manualError.value = "";
+  try {
+    const result = await manualConfirmReview(p.space, p.ticket, manualReason.value.trim());
+    manualOpen.value = false;
+    notice.value = `已人工确认通过评审，放行 ${result.cases?.length ?? pendingCount.value} 条用例、${result.gaps ?? gapCount.value} 项覆盖缺口。`;
+    refresh.value++;
+  } catch (e) {
+    manualError.value = (e as Error).message;
+  } finally {
+    manualBusy.value = false;
+  }
+}
 </script>
 <template>
   <section class="ticket-case-body" aria-label="用例评审">
@@ -352,6 +384,7 @@ async function toggleSmoke(row: ReviewRow) {
         <PreflightPanel v-if="canContinue" ref="check" :space="space" :project-id="ticket.projectId"
           :product-id="ticket.productId" :agent-id="ticket.agentId" :environments="ticket.testEnvironments ?? []" />
         <div class="case-utilities">
+          <button v-if="pendingCount > 0 || gapCount > 0" class="btn small" :disabled="busy || b.active" @click="openManualConfirm">人工确认通过</button>
           <button v-if="pendingCount > 0" class="btn small" :disabled="busy || b.active || !reReviewScope?.available" @click="act('revise')">
             {{ reReviewScope?.mode === "initial-full" ? "提交首次完整评审" : "提交增量复核" }}
           </button>
@@ -439,6 +472,22 @@ async function toggleSmoke(row: ReviewRow) {
         <footer class="modal-foot">
           <button type="button" class="btn" :disabled="busy" @click="closeEditor">{{ b?.active ? "关闭" : "取消" }}</button>
           <button v-if="!b?.active" class="btn primary" :disabled="busy" type="submit">保存待评审版本</button>
+        </footer>
+      </form>
+    </Modal>
+    <Modal v-if="manualOpen" title="人工确认通过评审" @close="!manualBusy && (manualOpen = false)">
+      <form @submit.prevent="confirmManualReview">
+        <div class="modal-body form-body">
+          <p>你正在人工确认当前评审结果。平台将放行 <strong>{{ pendingCount }}</strong> 条待评审用例和 <strong>{{ gapCount }}</strong> 项覆盖缺口。</p>
+          <p class="field-help">原始缺口仍保留在审计记录中。这些用例会标记为“人工确认通过”，不代表自动覆盖复核已经通过。</p>
+          <label class="field">确认备注
+            <textarea v-model="manualReason" maxlength="2000" rows="3" placeholder="填写人工确认依据，例如：已核阅现有用例和缺口，确认按当前范围进入测试。" />
+          </label>
+          <p v-if="manualError" class="error" role="alert">{{ manualError }}</p>
+        </div>
+        <footer class="modal-foot">
+          <button type="button" class="btn" :disabled="manualBusy" @click="manualOpen = false">取消</button>
+          <button type="submit" class="btn primary" :disabled="manualBusy">{{ manualBusy ? "确认中…" : "确认通过评审" }}</button>
         </footer>
       </form>
     </Modal>

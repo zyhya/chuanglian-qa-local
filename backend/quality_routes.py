@@ -55,6 +55,10 @@ class SmokeFlag(BaseModel):
     smoke: bool
 
 
+class ManualConfirm(BaseModel):
+    note: str = Field(default="", max_length=2000)
+
+
 class Confirmation(BaseModel):
     token: str = Field(pattern="^[a-f0-9]{64}$")
 
@@ -345,6 +349,13 @@ def routes(same_origin, require_user):
                     "edit", False, store=store,
                 )
             return {"changed": not already, "code": body.code, "smoke": body.smoke}
+
+    @api.post("/tickets/{tid}/review/manual-confirm", dependencies=write)
+    def manual_confirm(tid: int, body: ManualConfirm, request: Request, user=Depends(require_user)):
+        store = request.app.state.store
+        with errors(), q.transaction(store, True) as db:
+            actor = user.get("displayName") or user.get("username") or "QA"
+            return q.manual_confirm(db, tid, actor, body.note.strip())
 
     @api.post("/tickets/{tid}/review/save", dependencies=write)
     def save_approved(tid: int, body: Selection, request: Request):
