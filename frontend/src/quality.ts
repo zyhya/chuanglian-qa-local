@@ -419,10 +419,18 @@ export function storeDemoBatch(
   };
   write(t.id, d);
 }
+function demoFeatureId(name: string) {
+  let hash = 2166136261;
+  for (const char of name) {
+    hash ^= char.codePointAt(0) ?? 0;
+    hash = Math.imul(hash, 16777619);
+  }
+  return "DEMO-F" + (hash >>> 0).toString(36).toUpperCase().padStart(6, "0").slice(-6);
+}
 function demoFunctionTree(t: Ticket, rows: ReviewRow[]): FunctionTree {
   const data = detail(t.id);
   const modules = [...new Set(rows.map((row) => String(row.definition["测试模块"] || "通用功能").trim() || "通用功能"))].sort();
-  const ids = new Map(modules.map((name, index) => [name, `DEMO-F${String(index + 1).padStart(2, "0")}`]));
+  const ids = new Map(modules.map((name) => [name, demoFeatureId(name)]));
   for (const featureIds of Object.values(data.caseFeatures ?? {})) {
     for (const featureId of featureIds) {
       if (![...ids.values()].includes(featureId)) ids.set(featureId, featureId);
