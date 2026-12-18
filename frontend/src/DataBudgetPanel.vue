@@ -38,7 +38,7 @@ async function refresh() {
   if (props.demo) {
     const stored=localStorage.getItem("demo-budget:"+props.ticketId);
     const state=stored === "approved" || stored === "deferred" ? stored : "pending";
-    data.value={automaticLimit:50,allocated:0,plans:[{id:"demo",attempt:"示例",created:Date.now(),
+    data.value={automaticLimit:100,allocated:0,plans:[{id:"demo",attempt:"示例",created:Date.now(),
       state,ceiling:state==="approved" ? 200 : null,reviewer:null,reviewed:null,operations:[],observations:[],
       items:[{id:"DEMO-001:leads",case:"DEMO-001",key:"leads",mode:"select_or_create",maximum:200,
         inventory:{required:1000,found:800}}]}]};

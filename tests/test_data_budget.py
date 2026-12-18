@@ -53,7 +53,8 @@ def test_ledger_reserves_only_verified_gap_and_never_retries_unknown(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_large_plan_waits_for_decision_and_records_usage(store, tmp_path):
+async def test_large_plan_waits_for_decision_and_records_usage(store, tmp_path, monkeypatch):
+    monkeypatch.setenv("CHUANGLIAN_DATA_AUTO_LIMIT", "50")
     plans = {"C1": [{"key": "leads", "mode": "select_or_create", "expected_count": 100}]}
     task = asyncio.create_task(budget.open_plan(store, 1, plans, tmp_path, lambda: None))
     await asyncio.sleep(0.05)
@@ -96,8 +97,18 @@ def test_automatic_budget_is_cumulative_and_restart_holds_unknown(store, monkeyp
 
 def test_defer_does_not_create_or_continue(store):
     with quality.transaction(store, True) as db:
-        bid = budget.create(db, 1, [{"id": "A", "maximum": 100}])
+        bid = budget.create(db, 1, [{"id": "A", "maximum": 101}])
         budget.decide(db, 1, bid, "user", "defer")
         with pytest.raises(ValueError):
             budget.decide(db, 1, bid, "user", "approve", 100)
         assert budget.totals(db, 1) == 0
+
+
+def test_default_auto_limit_is_100(store, monkeypatch):
+    monkeypatch.delenv("CHUANGLIAN_DATA_AUTO_LIMIT", raising=False)
+    assert budget.automatic_limit() == 100
+    with quality.transaction(store, True) as db:
+        first = budget.create(db, 1, [{"id": "A", "maximum": 100}])
+        second = budget.create(db, 1, [{"id": "B", "maximum": 1}])
+        assert db.execute("SELECT state FROM qa_data_budgets WHERE id=?", (first,)).fetchone()[0] == "approved"
+        assert db.execute("SELECT state FROM qa_data_budgets WHERE id=?", (second,)).fetchone()[0] == "pending"

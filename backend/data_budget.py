@@ -11,7 +11,7 @@ import uuid
 from . import data_budget_runtime as runtime, quality
 from .requirement_qa import ExecutionBlocked
 
-DEFAULT_LIMIT = 50
+DEFAULT_LIMIT = 100
 
 
 def setup(db):
