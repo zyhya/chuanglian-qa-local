@@ -1090,16 +1090,19 @@ class Runner:
 
         last_steps = []
 
-        def sync_progress():
+        def sync_progress(*, final=False):
             nonlocal last_steps
             if direct or job.get("smokeExecution"):
                 return
-            steps = progress.read_stages(root, project, task, job["suite"])
+            steps = [dict(step) for step in progress.read_stages(root, project, task, job["suite"])]
             if contract is not None and any(x["name"] == "用例评审" and x["state"] == "done" for x in steps):
                 try:
                     check_coverage(casefiles.native_rows(root, design_file, "cases", project))
                 except (ValueError, TypeError, KeyError, OSError):
-                    next(x for x in steps if x["name"] == "用例评审")["state"] = "blocked"
+                    review_step = next(x for x in steps if x["name"] == "用例评审")
+                    review_step["state"] = "blocked" if final else "in_progress"
+                    if not final:
+                        review_step.pop("metric", None)
             if steps and steps != last_steps:
                 if self.store.record_progress(job["id"], lease, root.name, task, steps):
                     last_steps = steps
@@ -2402,14 +2405,14 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
             for key in ("cases", "defects", "outcomes"):
                 pack[key] = redact.fields(pack[key])
             sync_questions()
-            sync_progress()
+            sync_progress(final=True)
             self.store.finish(job["id"], lease, status, data, files, pack=pack,
                               check_execution=not task or task["mode"] == "execute",
                               deferred_preparation=deferred_preparation)
         except asyncio.CancelledError:
             await halt()
             sync_questions()
-            sync_progress()
+            sync_progress(final=True)
             sync_design()
             self.store.finish(
                 job["id"],
@@ -2425,7 +2428,7 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                 with suppress(ValueError, OSError, KeyError, TypeError):
                     observe_cases()
             sync_questions()
-            sync_progress()
+            sync_progress(final=True)
             sync_design()
             note = (
                 "执行已暂停，" + str(e) if isinstance(e, execution_guard.Paused) else

@@ -228,7 +228,9 @@ def describe_snapshot(row, *, runs=None, include_internal_notes=True):
     if step:
         stage = step["name"]
         state = STATUS[step["state"]]
-        if not live and step["state"] in ("in_progress", "pending"):
+        if not live and status == "blocked" and step["state"] == "in_progress":
+            state = "阻塞"
+        elif not live and step["state"] in ("in_progress", "pending"):
             state = "最后回传为" + state + "（本轮已结束）"
         parts.append(f"{stage} · {state}")
     else:
@@ -275,7 +277,9 @@ def describe_snapshot(row, *, runs=None, include_internal_notes=True):
         parts.append(row["note"])
     if not live and row["has_report"]:
         stage = "报告已生成"
-    elif status == "blocked" and step and step["state"] == "blocked":
+    elif status == "blocked" and step and (
+        step["state"] == "blocked" or (not live and step["state"] == "in_progress")
+    ):
         stage += "受阻"
     return {"stage": stage, "detail": "\n".join(parts), **({"summary": summary} if summary else {}),
             **({"metric": metric} if metric else {})}

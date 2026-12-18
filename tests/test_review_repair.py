@@ -5,7 +5,7 @@ from uuid import uuid4
 
 import pytest
 
-from backend import casework, coverage_audit, quality, requirement_qa
+from backend import casework, coverage_audit, progress, quality, requirement_qa
 from backend.runner import Runner
 from backend.store import Store, now
 from coverage_fixture import product_scope, record_resolved_review
@@ -13,7 +13,8 @@ from test_casework import fields
 
 
 def repair_driver(tmp_path: Path, *, pass_after_repair: bool, final_pass: bool = True, initial_gap: bool = True,
-                  initial_gap_count: int = 1, omit_first_independent: bool = False):
+                  initial_gap_count: int = 1, omit_first_independent: bool = False,
+                  delay_independent: float = 0.0):
     calls = tmp_path / "review-calls.txt"
     repair_prompt = tmp_path / "repair-prompt.txt"
     script = tmp_path / "review-driver"
@@ -66,6 +67,9 @@ if "增量独立复核 projects/" in prompt:
 if "独立复核 projects/" in prompt:
     final = "冻结前全量复核" in prompt
     log("independent-final" if final else "independent")
+    if not final and DELAY_INDEPENDENT:
+        import time
+        time.sleep(DELAY_INDEPENDENT)
     if not final and OMIT_FIRST_INDEPENDENT:
         if sum(line == "independent" for line in calls.read_text().splitlines()) == 1:
             sys.exit(0)
@@ -102,6 +106,9 @@ log("design")
 sys.path[:0] = TEST_PATHS
 from coverage_fixture import write
 write(root, project, None)
+status = {name: "pending" for name in ("requirement_review", "requirement_qa", "function_tree", "coverage_matrix", "test_design", "case_review", "automation_mapping", "data_preparation", "execution", "report")}
+status.update({name: "done" for name in ("requirement_review", "requirement_qa", "function_tree", "coverage_matrix", "test_design", "case_review")})
+(folder.parent / "workflow_state.json").write_text(json.dumps({"project_id": project, "status": status, "stage_progress": {}}))
 '''.replace("COUNTER", repr(str(calls))).replace("TEST_PATHS", repr([
         str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]))
             .replace("INCREMENTAL_PASS", repr(pass_after_repair))
@@ -109,6 +116,7 @@ write(root, project, None)
             .replace("INITIAL_GAP_COUNT", repr(initial_gap_count))
             .replace("INITIAL_GAP", repr(initial_gap))
             .replace("OMIT_FIRST_INDEPENDENT", repr(omit_first_independent))
+            .replace("DELAY_INDEPENDENT", repr(delay_independent))
             .replace("REPAIR_PROMPT", repr(str(repair_prompt))))
     script.chmod(0o700)
     return script, calls
@@ -244,6 +252,11 @@ async def test_failed_freeze_review_blocks_without_approving_repair(tmp_path, mo
     current = store.all()[0]
     assert current["status"] == "blocked"
     assert "冻结前全量复核发现遗漏" in current["result"]["note"]
+    with store.connect() as db:
+        snapshot = progress.list_snapshots(
+            db, [tid], runs=store.directory / "runs", include_internal_notes=True
+        )[tid]
+    assert "用例评审 · 阻塞" in snapshot["detail"]
     assert casework.dossier(store, tid)["cases"] == []
     with store.connect() as db:
         assert db.execute("SELECT count(*) FROM qa_design_drafts WHERE ticket=?", (tid,)).fetchone()[0] == 2
@@ -263,6 +276,23 @@ async def test_passing_first_full_review_does_not_repeat_full_review(tmp_path, m
     assert current["status"] == "blocked"
     assert current["result"]["reviewPreflight"]["state"] == "awaiting_start"
     assert {c["id"] for c in casework.dossier(store, tid)["cases"]} == {"A001"}
+
+
+@pytest.mark.anyio
+async def test_running_independent_review_shows_in_progress_not_blocked(tmp_path, monkeypatch):
+    monkeypatch.delenv("CHUANGLIAN_INDEPENDENT_REVIEW", raising=False)
+    monkeypatch.setattr("backend.runner.WORKER_HEARTBEAT_INTERVAL", 0.05)
+    store = Store(tmp_path / "data")
+    tid = ticket(store)
+    runner = Runner(store)
+    runner.binary, _ = repair_driver(
+        tmp_path, pass_after_repair=True, initial_gap=False, delay_independent=0.25)
+    job, lease = store.claim()
+    await runner.execute(job, lease)
+    current = store.all()[0]
+    workflow_events = [event["text"] for event in current["events"] if event.get("workflow")]
+    assert any("用例评审 · 进行中" in text for text in workflow_events)
+    assert not any("用例评审 · 阻塞" in text for text in workflow_events)
 
 
 @pytest.mark.anyio
