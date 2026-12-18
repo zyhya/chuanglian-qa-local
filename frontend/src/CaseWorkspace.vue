@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, onMounted, onBeforeUnmount, ref, watch } from "vue";
-import { ChevronRight, Download, Filter, Play, Search, ShieldCheck } from "lucide-vue-next";
+import { ArrowUpDown, ChevronRight, Download, Filter, Play, Search, ShieldCheck } from "lucide-vue-next";
 import Modal from "./Modal.vue";
 import BlockReason from "./BlockReason.vue";
 import { explainBlockReason } from "./blockReasons";
 import ExecutionHistory from "./ExecutionHistory.vue";
-import { priorityClass, priorityLabel } from "./caseMeta";
+import { priorityClass, priorityLabel, sortByPriority, type PriorityOrder } from "./caseMeta";
 import { reportFileUrl, type BatchReport } from "./executionReports";
 import { api } from "./api";
 import { createUuid } from "./uuid";
@@ -46,6 +46,7 @@ const filter = ref<"all" | "smoke">("all"),
   page = ref(1);
 const query = ref("");
 const resultFilter = ref("");
+const prioritySort = ref<PriorityOrder>("default");
 const detailId = ref("");
 const manualDecision = ref<{
   action: "pass" | "revoke" | "batch";
@@ -210,12 +211,13 @@ const resultOptions = computed(() => {
 });
 const filtered = computed(() => {
   const term = query.value.trim().toLowerCase();
-  return (book.value?.cases ?? []).filter(c =>
+  const rows = (book.value?.cases ?? []).filter(c =>
     (filter.value === "all" || c.smoke) &&
     (!resultFilter.value || (resultFilter.value === "人工放行" ? accepted(c)
       : resultFilter.value === "手动通过" ? manuallyPassed(c) : statusOf(c) === resultFilter.value)) &&
     (c.id + " " + c.definition["用例标题"]).toLowerCase().includes(term),
   );
+  return sortByPriority(rows, prioritySort.value, (row) => row.definition);
 });
 const detail = computed(() => book.value?.cases.find(c => c.id === detailId.value));
 const liveDetail = computed(() => liveRows.value.get(detailId.value));
@@ -307,7 +309,7 @@ function date(n: number) {
 function selectAll() {
   selected.value = allSelected.value ? [] : [...selectable.value];
 }
-watch([filter, query, resultFilter], () => {
+watch([filter, query, resultFilter, prioritySort], () => {
   manualNotice.value = "";
   selected.value = [];
   page.value = 1;
@@ -486,6 +488,13 @@ onBeforeUnmount(() => {
               <select v-model="resultFilter" aria-label="筛选执行结果">
                 <option value="">全部结果</option>
                 <option v-for="s in resultOptions" :key="s" :value="s">{{ s }}</option>
+              </select>
+            </label>
+            <label class="case-select"><ArrowUpDown :size="15" aria-hidden="true" />
+              <select v-model="prioritySort" aria-label="用例优先级排序">
+                <option value="default">默认顺序</option>
+                <option value="high">优先级：高到低</option>
+                <option value="low">优先级：低到高</option>
               </select>
             </label>
             <div v-if="!readOnly" class="case-bulk-actions">

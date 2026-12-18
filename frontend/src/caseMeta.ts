@@ -1,6 +1,8 @@
 import type { Definition } from "./quality";
 
 const values = new Set(["高", "中", "低"]);
+const ranks: Record<string, number> = { 高: 0, 中: 1, 低: 2, 未标注: 3 };
+export type PriorityOrder = "default" | "high" | "low";
 
 export function priorityLabel(definition?: Definition) {
   const value = String(definition?.优先级 ?? "").trim();
@@ -10,4 +12,17 @@ export function priorityLabel(definition?: Definition) {
 export function priorityClass(definition?: Definition) {
   const value = priorityLabel(definition);
   return value === "高" ? "priority-high" : value === "中" ? "priority-medium" : value === "低" ? "priority-low" : "priority-none";
+}
+
+export function priorityRank(definition?: Definition) {
+  return ranks[priorityLabel(definition)] ?? 3;
+}
+
+export function sortByPriority<T>(rows: T[], order: PriorityOrder, definition: (row: T) => Definition | undefined) {
+  if (order === "default") return rows;
+  const direction = order === "high" ? 1 : -1;
+  return rows
+    .map((row, index) => ({ row, index, rank: priorityRank(definition(row)) }))
+    .sort((left, right) => (left.rank - right.rank) * direction || left.index - right.index)
+    .map((item) => item.row);
 }

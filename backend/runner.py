@@ -21,12 +21,12 @@ from .store import Store, now
 from .execution_reports import scope_complete, tally, verified_batches
 from . import quality, execution_resume, regression, regression_run as regression_worker
 from .run_access import run_access
-from . import case_activity, casefiles, casework, progress, coverage_audit, providers, requirement_qa, impact, skill_library, zcode_runtime, ticket_functions
+from . import case_activity, casefiles, casework, progress, coverage_audit, providers, requirement_qa, impact, skill_library, zcode_runtime, ticket_functions, review_incremental
 
 WORKER_HEARTBEAT_INTERVAL = 12
 WAIT_FOR_REPLY_GRACE = 30
 REPORT_RULE = """测试报告仅在同一阶段的全部用例均有实测结论（已通过或未通过）之后生成。阻塞、待执行以及缺少逐条回传的用例都没有执行完。用例选择、单条执行和局部复测仅交回执行结果、证据和缺陷，不生成 HTML 报告或报告交付包。保留批次对账数据，供后续合并。"""
-INDEPENDENT_LOG_PREFIXES = ("independent", "independent-incremental", "independent-final")
+INDEPENDENT_LOG_PREFIXES = ("independent", "independent-incremental", "independent-final", "incremental-review")
 
 
 class IndependentReviewOutputError(ValueError):
@@ -1707,6 +1707,59 @@ class Runner:
             except ValueError as exc:
                 raise requirement_qa.ExecutionBlocked(str(exc)) from exc
             base_child_env = cli_environment(root)
+            if job.get("incrementalReview"):
+                job["phase"] = "review"
+                reuse_enabled = False
+                execution_permissions = ["-s", "workspace-write"]
+                write_submission()
+                heartbeat = asyncio.create_task(beat())
+                try:
+                    context = await asyncio.to_thread(
+                        review_incremental.prepare_run, self.store, job, root
+                    )
+                except (ValueError, TypeError, KeyError, OSError) as exc:
+                    review_incremental.finish_failure(self.store, job, lease, str(exc))
+                    return
+                try:
+                    await invoke(
+                        review_incremental.primary_prompt(project),
+                        review_only=True,
+                        log_prefix="incremental-review",
+                        phase_label="增量用例复核",
+                    )
+                    if process is None or process.returncode:
+                        raise ValueError("增量复核执行器异常结束")
+                    primary = read_json(root, root / "artifacts/incremental_review.json")
+                    merged = await asyncio.to_thread(
+                        review_incremental.apply_primary, context, primary, root
+                    )
+                    await asyncio.to_thread(
+                        review_incremental.prepare_independent, context, merged
+                    )
+                    await invoke(
+                        review_incremental.independent_prompt(project),
+                        review_only=True,
+                        log_prefix="independent-incremental",
+                        phase_label="增量独立复核",
+                    )
+                    if process is None or process.returncode:
+                        raise ValueError("增量独立复核执行器异常结束")
+                    independent = read_json(
+                        root, root / "artifacts/incremental_independent.json"
+                    )
+                    verdict = await asyncio.to_thread(
+                        review_incremental.apply_independent, context, independent
+                    )
+                    await asyncio.to_thread(
+                        review_incremental.commit_success,
+                        self.store, job, lease, root, context, merged, verdict,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logging.getLogger(__name__).exception("提测单 %s 的增量复核失败", job["id"])
+                    review_incremental.finish_failure(self.store, job, lease, str(exc))
+                return
             if config["pageDriver"] == "playwright":
                 # Pin the launcher to this invocation, even for agents that inherit a desktop environment.
                 base_child_env.pop("PW_TEST_CONNECT_WS_ENDPOINT", None)
@@ -1988,6 +2041,10 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     if repair_failure:
                         raise ValueError(repair_failure)
                     self.store.save_design(job["id"], lease, redact.fields(rows), review_id)
+                    try:
+                        review_incremental.capture_full(self.store, job["id"], root, project)
+                    except Exception:
+                        logging.getLogger(__name__).exception("提测单 %s 的增量复核基线保存失败", job["id"])
                 except (ValueError, TypeError, KeyError, OSError) as exc:
                     if job.get("productId"):
                         reason = "用例覆盖需复核：" + str(exc)[:300]

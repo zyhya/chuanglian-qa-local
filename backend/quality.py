@@ -345,7 +345,7 @@ def capture_coverage(db, tid, contract, audit):
     )
 
 
-def review(db, tid, rows, action, resume):
+def review(db, tid, rows, action, resume, store=None):
     ticket = ticket_row(db, tid)
     if json.loads(ticket["payload"]).get("sourceTicketId"):
         raise ValueError("回归单沿用已冻结的用例，请在来源提测单修改。")
@@ -357,10 +357,35 @@ def review(db, tid, rows, action, resume):
         resume = True
     if action == "revise":
         pending = [r for r in review_rows(db, tid) if r["decision"] != "approved"]
+        if rows or resume or not pending:
+            raise ValueError("本单没有待重新评审的设计")
+        if store is not None:
+            from . import review_incremental
+
+            previous_result = json.loads(ticket["result"] or "{}")
+            scope = review_incremental.freeze_scope(
+                store, db, tid, previous_result.get("reviewBatch")
+            )
+            if scope is not None:
+                if reason := requirement_qa.execution_block(db, tid):
+                    raise ValueError(reason)
+                moment = stamp()
+                db.execute(
+                    "UPDATE qa_review_context SET checkpoint='incremental' WHERE ticket=?", (tid,)
+                )
+                summary = (
+                    f"增量复核 {len(scope['modifiedCaseIds'])} 条修改、"
+                    f"{len(scope['addedCaseIds'])} 条新增用例，"
+                    f"涉及 {len(scope['features'])} 个功能点、{len(scope['units'])} 个需求章节"
+                )
+                db.execute(
+                    """UPDATE tickets SET status='queued',dispatchPhase='review',dispatchCheckpoint='',dispatchReady=0,result=NULL,updated=?,events=json_insert(events,'$[#]',json(?))
+                    WHERE id=?""",
+                    (moment, encode({"at": moment, "text": "QA 提交增量用例复核 · " + summary}), tid),
+                )
+                return {"resumed": True, "mode": "incremental", "scope": summary}
         if (
-            rows
-            or resume
-            or not coverage(db, tid)[1]
+            not coverage(db, tid)[1]
             or ticket["status"] != "blocked"
             or not pending
         ):
@@ -377,7 +402,7 @@ def review(db, tid, rows, action, resume):
                 tid,
             ),
         )
-        return {"resumed": True}
+        return {"resumed": True, "mode": "full"}
     current = {r["code"]: r for r in review_rows(db, tid)}
     reason = requirement_qa.execution_block(db, tid)
     if (action == "approve" or resume) and reason:

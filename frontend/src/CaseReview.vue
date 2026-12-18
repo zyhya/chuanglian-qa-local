@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, ref, watch } from "vue";
-import { Archive, ListChecks, Plus, Search, Upload } from "lucide-vue-next";
+import { Archive, ArrowUpDown, ListChecks, Plus, Search, Upload } from "lucide-vue-next";
 import Modal from "./Modal.vue";
 import CaseDataPlan from "./CaseDataPlan.vue";
 import TicketCaseImport from "./TicketCaseImport.vue";
-import { priorityClass, priorityLabel } from "./caseMeta";
+import { priorityClass, priorityLabel, sortByPriority, type PriorityOrder } from "./caseMeta";
 import type { Space, Ticket } from "./tickets";
 import type { Catalog } from "./catalog";
 import {
@@ -49,26 +49,37 @@ const fields = [
 ];
 const reviewPage = ref(1),
   reviewQuery = ref("");
+const prioritySort = ref<PriorityOrder>("default");
 const scope = ref<"all" | "pending" | "approved">("all");
 const coverageOpen = ref(false);
 const refresh = ref(0);
 const pageSize = 15;
 const functionNodes = computed(() => b.value?.functionTree?.nodes ?? []);
 const functionSummary = computed(() => b.value?.functionTree?.summary);
+const reReviewScope = computed(() => b.value?.reReviewScope);
+const scopeFeatureNames = computed(() => {
+  const items = reReviewScope.value?.features ?? [];
+  return items.slice(0, 4).map((item) => item.featurePoint).join("、") + (items.length > 4 ? ` 等 ${items.length} 个` : "");
+});
+const scopeUnitNames = computed(() => {
+  const items = reReviewScope.value?.units ?? [];
+  return items.slice(0, 3).map((item) => item.title).join("、") + (items.length > 3 ? ` 等 ${items.length} 个` : "");
+});
 const selectedFunction = computed(() => functionNodes.value.find((node) => node.featureId === selectedFeatureId.value));
 const visibleRows = computed(() => {
   const term = reviewQuery.value.trim().toLowerCase();
-  return (b.value?.cases ?? []).filter(r => {
+  const rows = (b.value?.cases ?? []).filter(r => {
     const approved = r.decision === "approved";
     const inScope = scope.value === "all" || (scope.value === "approved" ? approved : !approved);
     const inFunction = !selectedFunction.value || selectedFunction.value.caseIds.includes(r.code);
     return inScope && inFunction && (r.code + " " + r.definition["用例标题"]).toLowerCase().includes(term);
   });
+  return sortByPriority(rows, prioritySort.value, (row) => row.definition);
 });
 const pageCount = computed(() =>
   Math.max(1, Math.ceil(visibleRows.value.length / pageSize)),
 );
-watch([reviewQuery, scope, selectedFeatureId], () => {
+watch([reviewQuery, scope, selectedFeatureId, prioritySort], () => {
   reviewPage.value = 1;
   ids.value = [];
 });
@@ -204,13 +215,15 @@ async function act(action: "edit" | "revise" | "resume") {
       action === "edit"
         ? [{ code: editor.value!["用例编号"], definition: editor.value, token: old.value?.token ?? "", featureId: editorFeature.value?.featureId }]
         : [];
-    await decide(p.space, p.ticket, action, rows, action === "resume");
+    const result = await decide(p.space, p.ticket, action, rows, action === "resume");
     ids.value = [];
     editor.value = undefined;
     editorFeature.value = undefined;
     notice.value =
       action === "revise"
-        ? "已提交执行器重新核对设计。"
+        ? result?.mode === "incremental"
+          ? "已提交增量复核：" + (result.scope || "仅复核本次修改和新增用例。")
+          : "已提交首次完整评审。"
         : action === "resume"
           ? "已提交本轮执行。"
           : "用例已保存，待执行器重新评审。";
@@ -307,10 +320,22 @@ async function act(action: "edit" | "revise" | "resume") {
         </dl>
       </section>
       <div v-if="b.waiting || pendingCount > 0" class="review-next">
+        <div v-if="pendingCount > 0 && reReviewScope" class="review-scope-summary"
+          :class="{ unavailable: !reReviewScope.available, full: reReviewScope.mode === 'initial-full' }">
+          <div class="review-scope-title">
+            <strong>{{ reReviewScope.mode === "incremental" ? (reReviewScope.frozen ? "正在按冻结范围复核" : "本次增量复核范围") : reReviewScope.mode === "initial-full" ? "首次完整评审" : "暂不能增量复核" }}</strong>
+            <span v-if="reReviewScope.baselineVersion" class="case-chip active">基线 v{{ reReviewScope.baselineVersion }}</span>
+          </div>
+          <p>{{ reReviewScope.summary }}</p>
+          <p v-if="reReviewScope.features.length" class="review-scope-detail"><span>功能点</span>{{ scopeFeatureNames }}</p>
+          <p v-if="reReviewScope.units.length" class="review-scope-detail"><span>需求章节</span>{{ scopeUnitNames }}</p>
+        </div>
         <PreflightPanel v-if="canContinue" ref="check" :space="space" :project-id="ticket.projectId"
           :product-id="ticket.productId" :agent-id="ticket.agentId" :environments="ticket.testEnvironments ?? []" />
         <div class="case-utilities">
-          <button class="btn small" :disabled="busy || b.active" @click="act('revise')">提交执行器重新评审</button>
+          <button v-if="pendingCount > 0" class="btn small" :disabled="busy || b.active || !reReviewScope?.available" @click="act('revise')">
+            {{ reReviewScope?.mode === "initial-full" ? "提交首次完整评审" : "提交增量复核" }}
+          </button>
           <button v-if="canContinue" class="btn primary small" :disabled="busy || b.active" @click="act('resume')">继续执行</button>
         </div>
       </div>
@@ -318,6 +343,13 @@ async function act(action: "edit" | "revise" | "resume") {
         <div class="case-list-tools">
           <label class="search"><Search :size="16" aria-hidden="true" />
             <input type="search" v-model="reviewQuery" aria-label="筛选评审用例" placeholder="搜索用例编号或标题" />
+          </label>
+          <label class="case-select"><ArrowUpDown :size="15" aria-hidden="true" />
+            <select v-model="prioritySort" aria-label="用例优先级排序">
+              <option value="default">默认顺序</option>
+              <option value="high">优先级：高到低</option>
+              <option value="low">优先级：低到高</option>
+            </select>
           </label>
           <button class="btn small case-main-action" :disabled="busy || !ids.length" @click="storeApproved">
             <Archive :size="15" aria-hidden="true" />将所选用例入库（{{ ids.length }}）

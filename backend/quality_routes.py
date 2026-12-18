@@ -27,6 +27,7 @@ from . import (
     preflight,
     product_cases,
     retests,
+    review_incremental,
     ticket_functions,
 )
 from . import quality as q
@@ -267,6 +268,7 @@ def routes(same_origin, require_user):
                 "cases": q.review_rows(db, tid),
                 "coverage": units,
                 "functionTree": ticket_functions.snapshot(db, tid),
+                "reReviewScope": review_incremental.preview(store, db, tid),
                 "waiting": bool(
                     checkpoint
                     and ticket["status"] == "blocked"
@@ -317,7 +319,8 @@ def routes(same_origin, require_user):
                     info["agentId"],
                 )
             return q.review(
-                db, tid, [r.model_dump() for r in body.rows], body.action, body.resume
+                db, tid, [r.model_dump() for r in body.rows], body.action, body.resume,
+                store=request.app.state.store,
             )
 
     @api.post("/tickets/{tid}/review/save", dependencies=write)

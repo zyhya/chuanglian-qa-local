@@ -171,6 +171,16 @@
 .case-coverage dd { margin: 2px 0 0; color: var(--secondary); }
 .case-coverage ul { margin: 0; padding-left: 1.25em; }
 .review-next .quality-check { margin: 0 0 10px; background: var(--surface); }
+.review-scope-summary {
+  display: grid; gap: 4px; margin: 0 0 12px; padding: 10px 12px;
+  border: 1px solid #d5cff0; border-radius: 8px; background: #f7f5ff; color: var(--ink); font-size: 13px;
+}
+.review-scope-summary.full { border-color: #cbd7e4; background: #f4f8fc; }
+.review-scope-summary.unavailable { border-color: #efd0bd; background: #fff8f2; }
+.review-scope-title { display: flex; align-items: center; gap: 8px; }
+.review-scope-summary p { margin: 0; line-height: 1.55; }
+.review-scope-detail { display: flex; gap: 8px; color: var(--secondary); }
+.review-scope-detail span { flex: none; min-width: 4.5em; color: var(--muted); }
 .ticket-case-panel .modal-head h2 { margin: 0; font-size: 18px; }
 .ticket-case-panel .case-detail h3 { margin-block: 6px 10px; font-size: 17px; }
 .case-detail .case-fields { padding-top: 14px; margin: 14px 0 0; border-top: 1px solid var(--line); line-height: 1.65; }

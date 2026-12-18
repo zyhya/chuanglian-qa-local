@@ -137,6 +137,20 @@ export type FunctionTree = {
   nodes: FunctionNode[];
   summary: { total: number; covered: number; pending: number; uncovered: number; excluded: number };
 };
+export type ReReviewScope = {
+  mode: "incremental" | "initial-full" | "unavailable";
+  available: boolean;
+  reason: string;
+  baselineVersion: number | null;
+  added: number;
+  modified: number;
+  unchanged: number;
+  caseIds: string[];
+  features: { featureId: string; featurePoint: string }[];
+  units: { id: string; title: string }[];
+  summary: string;
+  frozen?: boolean;
+};
 export type ReviewBook = {
   cases: ReviewRow[];
   coverage: {
@@ -153,6 +167,7 @@ export type ReviewBook = {
     gap?: boolean;
   }[];
   functionTree?: FunctionTree;
+  reReviewScope?: ReReviewScope;
   waiting: boolean;
   active: boolean;
 };
@@ -180,6 +195,7 @@ type DemoTicket = {
   pendingRetest?: { batch: Retest; reports: Report[]; end: number };
   reports: Record<string, Report>;
   caseFeatures?: Record<string, string[]>;
+  incrementalBaseline?: Record<string, Definition>;
 };
 export const changed = ref(0);
 if (typeof window !== "undefined")
@@ -494,6 +510,43 @@ export function demoReview(t: Ticket): ReviewBook {
           : "pending";
     return { code, definition: def, token: hash, decision };
   });
+  const tree = demoFunctionTree(t, rows);
+  const pending = rows.filter((row) => row.decision !== "approved");
+  const baseline = d.incrementalBaseline;
+  let reReviewScope: ReReviewScope;
+  if (!baseline) {
+    reReviewScope = pending.length
+      ? {
+          mode: "initial-full", available: true, reason: "", baselineVersion: null,
+          added: 0, modified: pending.length, unchanged: rows.length - pending.length,
+          caseIds: pending.map((row) => row.code),
+          features: tree.nodes.filter((node) => node.pendingCaseIds.length).map((node) => ({ featureId: node.featureId, featurePoint: node.featurePoint })),
+          units: pending.length ? [{ id: "scope", title: t.scope }] : [],
+          summary: `尚未建立已通过基线，本次将完成首次完整评审，共 ${pending.length} 条待评审用例。`,
+        }
+      : { mode: "unavailable", available: false, reason: "暂无待评审的修改或新增用例。", baselineVersion: null, added: 0, modified: 0, unchanged: rows.length, caseIds: [], features: [], units: [], summary: "暂无待评审的修改或新增用例。" };
+  } else {
+    const pendingCodes = new Set(pending.map((row) => row.code));
+    const added = rows.filter((row) => pendingCodes.has(row.code) && !(row.code in baseline));
+    const modified = rows.filter((row) => pendingCodes.has(row.code) && row.code in baseline && token(row.definition) !== token(baseline[row.code]));
+    const features = tree.nodes.filter((node) => node.pendingCaseIds.length).map((node) => ({ featureId: node.featureId, featurePoint: node.featurePoint }));
+    const units = features.length ? [{ id: "scope", title: t.scope }] : [];
+    const unknown = pending.filter((row) => !added.includes(row) && !modified.includes(row));
+    if (!pending.length) {
+      reReviewScope = { mode: "unavailable", available: false, reason: "暂无待评审的修改或新增用例。", baselineVersion: 1, added: 0, modified: 0, unchanged: rows.length, caseIds: [], features: [], units: [], summary: "暂无待评审的修改或新增用例。" };
+    } else if (unknown.length) {
+      reReviewScope = { mode: "unavailable", available: false, reason: "待评审内容包含需求口径变化或基线不一致，需执行完整评审，本次未启动执行器。", baselineVersion: 1, added: added.length, modified: modified.length, unchanged: rows.length - pending.length, caseIds: pending.map((row) => row.code), features, units, summary: "本次修改超出已通过用例基线，需执行完整评审。" };
+    } else if (!features.length && !units.length) {
+      reReviewScope = { mode: "unavailable", available: false, reason: "修改或新增用例尚未关联有效功能点或需求章节，请先补充功能关联后再提交。", baselineVersion: 1, added: added.length, modified: modified.length, unchanged: rows.length - pending.length, caseIds: pending.map((row) => row.code), features, units, summary: "修改或新增用例尚未关联有效功能点或需求章节。" };
+    } else {
+      reReviewScope = {
+        mode: "incremental", available: true, reason: "", baselineVersion: 1,
+        added: added.length, modified: modified.length, unchanged: rows.length - pending.length,
+        caseIds: pending.map((row) => row.code), features, units,
+        summary: `本次仅复核 ${modified.length} 条修改、${added.length} 条新增，涉及 ${features.length} 个功能点、${units.length} 个需求章节，其余 ${rows.length - pending.length} 条沿用已评审结论。`,
+      };
+    }
+  }
   return {
     cases: rows,
     coverage: [
@@ -506,7 +559,8 @@ export function demoReview(t: Ticket): ReviewBook {
           .map((r) => r.code),
       },
     ],
-    functionTree: demoFunctionTree(t, rows),
+    functionTree: tree,
+    reReviewScope,
     waiting: Boolean(t.result?.awaitingQA),
     active: ["running", "queued"].includes(t.status),
   };
@@ -546,9 +600,9 @@ export async function decide(
   resume = false,
 ) {
   if (space === "team") {
-    await api("tickets/" + t.id + "/review", "POST", { action, rows, resume });
+    const result = await api("tickets/" + t.id + "/review", "POST", { action, rows, resume });
     changed.value++;
-    return;
+    return result as { mode?: string; scope?: string };
   }
   if (action === "edit") await archiveDemo(t);
   const current = demoReview(t),
@@ -556,17 +610,26 @@ export async function decide(
   if (current.active) throw Error("请等待当前任务结束");
   if (action === "revise") {
     if (!current.waiting && t.status !== "blocked") throw Error("本单没有等待复核的设计");
-    for (const [code, approval] of Object.entries(d.approvals))
-      if (approval.decision === "returned") delete d.approvals[code];
+    const incremental = Boolean(d.incrementalBaseline);
+    const pending = current.cases.filter((row) => row.decision !== "approved");
+    for (const row of pending) d.approvals[row.code] = { token: row.token, decision: "approved" };
+    d.incrementalBaseline = Object.fromEntries(current.cases.map((row) => [row.code, JSON.parse(JSON.stringify(row.definition))]));
     d.resumeAt = 0;
+    d.awaitingStart = Date.now();
+    d.attempt = t.retryAt ?? t.created;
     write(t.id, d);
-    return;
+    return { mode: incremental ? "incremental" : "full" };
   }
   if (action === "approve" && demoExecutionBlock(t))
     throw Error(demoExecutionBlock(t));
   for (const r of rows) {
     const old = current.cases.find((x) => x.code === r.code);
     if ((old?.token ?? "") !== r.token) throw Error("用例已更新，请刷新");
+    if (action === "edit" && !d.incrementalBaseline && current.cases.some((row) => row.decision === "approved")) {
+      d.incrementalBaseline = Object.fromEntries(
+        current.cases.filter((row) => row.decision === "approved").map((row) => [row.code, JSON.parse(JSON.stringify(row.definition))]),
+      );
+    }
     if (action === "edit" && r.definition) d.drafts[r.code] = r.definition;
     if (action === "edit" && r.featureId) {
       d.caseFeatures ??= {};
@@ -595,6 +658,7 @@ export async function decide(
     d.attempt = t.retryAt ?? t.created;
   }
   write(t.id, d);
+  return {};
 }
 export type TicketImportAction = "new" | "update" | "unchanged" | "merged" | "conflict" | "unmapped";
 export type TicketImportRow = {
