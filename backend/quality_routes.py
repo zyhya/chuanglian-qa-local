@@ -27,6 +27,7 @@ from . import (
     preflight,
     product_cases,
     retests,
+    ticket_functions,
 )
 from . import quality as q
 
@@ -56,6 +57,7 @@ class Edit(BaseModel):
     code: Short
     token: str = ""
     definition: dict | None = None
+    featureId: Short | None = None
 
 
 class Review(BaseModel):
@@ -166,18 +168,18 @@ def routes(same_origin, require_user):
             },
         )
 
-    def read_sheet(file):
+    def read_sheet(file, *, allow_duplicates=False):
         name = PureWindowsPath(file.filename or "").name[:255]
         try:
             return name, case_imports.parse(
-                name, file.file.read(case_imports.MAX_BYTES + 1)
+                name, file.file.read(case_imports.MAX_BYTES + 1), allow_duplicates=allow_duplicates
             )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
 
     @api.post("/case-library/parse", dependencies=write)
-    def demo_parse(file: Annotated[UploadFile, File()]):
-        _, rows = read_sheet(file)
+    def demo_parse(file: Annotated[UploadFile, File()], allowDuplicates: bool = False):
+        _, rows = read_sheet(file, allow_duplicates=allowDuplicates)
         return {"rows": rows}
 
     @api.post("/products/{pid}/case-import/{action}", dependencies=write)
@@ -256,12 +258,15 @@ def routes(same_origin, require_user):
 
     @api.get("/tickets/{tid}/review")
     def review(tid: int, request: Request):
-        with errors(), q.transaction(request.app.state.store) as db:
+        store = request.app.state.store
+        with errors(), q.transaction(store, True) as db:
             ticket = q.ticket_row(db, tid)
             units, checkpoint = q.coverage(db, tid)
+            ticket_functions.ensure(db, tid, store.directory / "runs")
             return {
                 "cases": q.review_rows(db, tid),
                 "coverage": units,
+                "functionTree": ticket_functions.snapshot(db, tid),
                 "waiting": bool(
                     checkpoint
                     and ticket["status"] == "blocked"
@@ -269,6 +274,35 @@ def routes(same_origin, require_user):
                 ),
                 "active": q.active(db, tid),
             }
+
+    @api.post("/tickets/{tid}/review/import/preview", dependencies=write)
+    def import_preview(
+        tid: int,
+        request: Request,
+        file: Annotated[UploadFile, File()],
+        featureId: Annotated[str, Form(max_length=128)] = "",
+    ):
+        name, rows = read_sheet(file, allow_duplicates=True)
+        store = request.app.state.store
+        with errors(), q.transaction(store, True) as db:
+            q.ticket_row(db, tid)
+            ticket_functions.ensure(db, tid, store.directory / "runs")
+            return ticket_functions.preview(db, tid, name, rows, featureId)
+
+    @api.post("/tickets/{tid}/review/import/confirm", dependencies=write)
+    def import_confirm(
+        tid: int,
+        request: Request,
+        file: Annotated[UploadFile, File()],
+        featureId: Annotated[str, Form(max_length=128)] = "",
+        token: Annotated[str, Form(max_length=64)] = "",
+    ):
+        name, rows = read_sheet(file, allow_duplicates=True)
+        store = request.app.state.store
+        with errors(), q.transaction(store, True) as db:
+            q.ticket_row(db, tid)
+            ticket_functions.ensure(db, tid, store.directory / "runs")
+            return ticket_functions.confirm(db, tid, name, rows, featureId, token)
 
     @api.post("/tickets/{tid}/review", dependencies=write)
     def decide(tid: int, body: Review, request: Request):

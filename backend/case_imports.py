@@ -177,7 +177,7 @@ def excel_rows(data):
         wb.close()
 
 
-def parse(name, data):
+def parse(name, data, *, allow_duplicates=False):
     if not data or len(data) > MAX_BYTES:
         raise ValueError("用例文件不能为空，最大 8 MB")
     ext = Path(name).suffix.lower()
@@ -243,7 +243,7 @@ def parse(name, data):
             except ValueError as exc:
                 raise ValueError(f"{loc} {exc}") from exc
             key = CaseIndex.identity(d)
-            if key in seen:
+            if not allow_duplicates and key in seen:
                 raise ValueError(f"{loc} 和{seen[key]}的模块及用例编号重复")
             seen[key] = loc
             items.append({"location": loc, "definition": d})

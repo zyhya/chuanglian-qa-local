@@ -116,6 +116,27 @@ export type ReviewRow = {
   decision: string;
   reviewSource?: string;
 };
+export type FunctionPath = { key: string; label: string; value: string };
+export type FunctionNode = {
+  featureId: string;
+  parentId?: string | null;
+  featurePoint: string;
+  sourceType: string;
+  sourceRef: string;
+  riskLevel: string;
+  paths: FunctionPath[];
+  declaredStatus: string;
+  state: "covered" | "pending" | "uncovered" | "excluded";
+  uncoveredReason: string;
+  caseIds: string[];
+  approvedCaseIds: string[];
+  pendingCaseIds: string[];
+  linkedCases: { code: string; title: string; priority: string; decision: string }[];
+};
+export type FunctionTree = {
+  nodes: FunctionNode[];
+  summary: { total: number; covered: number; pending: number; uncovered: number; excluded: number };
+};
 export type ReviewBook = {
   cases: ReviewRow[];
   coverage: {
@@ -131,6 +152,7 @@ export type ReviewBook = {
     excluded?: boolean;
     gap?: boolean;
   }[];
+  functionTree?: FunctionTree;
   waiting: boolean;
   active: boolean;
 };
@@ -157,6 +179,7 @@ type DemoTicket = {
   requests: Record<string, { signature: string; id: number }>;
   pendingRetest?: { batch: Retest; reports: Report[]; end: number };
   reports: Record<string, Report>;
+  caseFeatures?: Record<string, string[]>;
 };
 export const changed = ref(0);
 if (typeof window !== "undefined")
@@ -178,6 +201,7 @@ function detail(id: number): DemoTicket {
     retests: [],
     requests: {},
     reports: {},
+    caseFeatures: {},
   });
 }
 function write(id: number, v: DemoTicket) {
@@ -395,6 +419,54 @@ export function storeDemoBatch(
   };
   write(t.id, d);
 }
+function demoFunctionTree(t: Ticket, rows: ReviewRow[]): FunctionTree {
+  const data = detail(t.id);
+  const modules = [...new Set(rows.map((row) => String(row.definition["测试模块"] || "通用功能").trim() || "通用功能"))].sort();
+  const ids = new Map(modules.map((name, index) => [name, `DEMO-F${String(index + 1).padStart(2, "0")}`]));
+  for (const featureIds of Object.values(data.caseFeatures ?? {})) {
+    for (const featureId of featureIds) {
+      if (![...ids.values()].includes(featureId)) ids.set(featureId, featureId);
+    }
+  }
+  const nodes: FunctionNode[] = [...ids.entries()].map(([name, featureId]) => {
+    const linked = rows.filter((row) =>
+      (data.caseFeatures?.[row.code]?.includes(featureId)) || ids.get(String(row.definition["测试模块"] || "通用功能").trim() || "通用功能") === featureId
+    ).map((row) => ({
+      code: row.code,
+      title: row.definition["用例标题"],
+      priority: String(row.definition["优先级"] || ""),
+      decision: row.decision,
+    }));
+    const pending = linked.filter((row) => row.decision !== "approved");
+    const approved = linked.filter((row) => row.decision === "approved");
+    return {
+      featureId,
+      parentId: null,
+      featurePoint: featureId.startsWith("DEMO-F") ? name : featureId,
+      sourceType: "user_confirmed",
+      sourceRef: t.scope || "示例提测范围",
+      riskLevel: "",
+      paths: [{ key: "normal_path", label: "正常", value: "按示例提测范围完成核心业务并回查结果" }],
+      declaredStatus: linked.length ? "covered" : "uncovered",
+      state: pending.length ? "pending" : linked.length ? "covered" : "uncovered",
+      uncoveredReason: linked.length ? "" : "尚未关联用例",
+      caseIds: linked.map((row) => row.code),
+      approvedCaseIds: approved.map((row) => row.code),
+      pendingCaseIds: pending.map((row) => row.code),
+      linkedCases: linked,
+    };
+  });
+  return {
+    nodes,
+    summary: {
+      total: nodes.length,
+      covered: nodes.filter((node) => node.state === "covered").length,
+      pending: nodes.filter((node) => node.state === "pending").length,
+      uncovered: nodes.filter((node) => node.state === "uncovered").length,
+      excluded: nodes.filter((node) => node.state === "excluded").length,
+    },
+  };
+}
 export function demoReview(t: Ticket): ReviewBook {
   const d = detail(t.id);
   const rows = demoDefinitions(t).map((def) => {
@@ -426,6 +498,7 @@ export function demoReview(t: Ticket): ReviewBook {
           .map((r) => r.code),
       },
     ],
+    functionTree: demoFunctionTree(t, rows),
     waiting: Boolean(t.result?.awaitingQA),
     active: ["running", "queued"].includes(t.status),
   };
@@ -461,7 +534,7 @@ export async function decide(
   space: Space,
   t: Ticket,
   action: string,
-  rows: { code: string; token: string; definition?: Definition }[],
+  rows: { code: string; token: string; definition?: Definition; featureId?: string }[],
   resume = false,
 ) {
   if (space === "team") {
@@ -474,7 +547,7 @@ export async function decide(
     d = detail(t.id);
   if (current.active) throw Error("请等待当前任务结束");
   if (action === "revise") {
-    if (!current.waiting) throw Error("本单没有等待复核的设计");
+    if (!current.waiting && t.status !== "blocked") throw Error("本单没有等待复核的设计");
     for (const [code, approval] of Object.entries(d.approvals))
       if (approval.decision === "returned") delete d.approvals[code];
     d.resumeAt = 0;
@@ -487,6 +560,10 @@ export async function decide(
     const old = current.cases.find((x) => x.code === r.code);
     if ((old?.token ?? "") !== r.token) throw Error("用例已更新，请刷新");
     if (action === "edit" && r.definition) d.drafts[r.code] = r.definition;
+    if (action === "edit" && r.featureId) {
+      d.caseFeatures ??= {};
+      d.caseFeatures[r.code] = [...new Set([...(d.caseFeatures[r.code] ?? []), r.featureId])];
+    }
     d.approvals[r.code] = {
       token: r.definition ? token(r.definition) : r.token,
       decision:
@@ -510,6 +587,199 @@ export async function decide(
     d.attempt = t.retryAt ?? t.created;
   }
   write(t.id, d);
+}
+export type TicketImportAction = "new" | "update" | "unchanged" | "merged" | "conflict" | "unmapped";
+export type TicketImportRow = {
+  location: string;
+  code: string;
+  title: string;
+  priority: string;
+  action: TicketImportAction;
+  existingCode: string;
+  featureIds: string[];
+  reason: string;
+  libraryMatch: boolean;
+};
+export type TicketImportPreview = {
+  total: number;
+  added: number;
+  updated: number;
+  skipped: number;
+  merged: number;
+  conflict: number;
+  unmapped: number;
+  token: string;
+  rows: TicketImportRow[];
+};
+export type TicketImportResult = {
+  added: number;
+  updated: number;
+  skipped: number;
+  merged: number;
+  linked: number;
+  total: number;
+  changedCodes: string[];
+};
+type DemoImportRow = TicketImportRow & { signature: string; definition: Definition };
+
+function importFeatures(definition: Definition) {
+  const values: string[] = [];
+  for (const key of ["功能点编号", "功能点"]) {
+    const raw = definition[key];
+    if (Array.isArray(raw)) values.push(...raw.map((item) => String(item).trim()).filter(Boolean));
+    else if (raw != null) values.push(...String(raw).split(/[,，、;；]/).map((item) => item.trim()).filter(Boolean));
+  }
+  return [...new Set(values)];
+}
+
+function demoImportPlan(t: Ticket, parsed: { location: string; definition: Definition }[], defaultFeatureId: string) {
+  const current = demoReview(t);
+  const nodes = current.functionTree?.nodes ?? [];
+  if (defaultFeatureId && !nodes.some((node) => node.featureId === defaultFeatureId)) {
+    throw Error(`所选功能点不存在：${defaultFeatureId}`);
+  }
+  const byId = new Map(nodes.map((node) => [node.featureId.toLowerCase(), node.featureId]));
+  const byName = new Map(nodes.map((node) => [node.featurePoint.toLowerCase(), node.featureId]));
+  const existing = new Map(current.cases.map((row) => [row.code, row]));
+  const bySig = new Map<string, string>();
+  for (const row of current.cases) bySig.set(token(row.definition), row.code);
+  const seenCode = new Map<string, { signature: string; location: string; row: any }>();
+  const seenSig = new Map<string, string>();
+  const locations = new Map<string, string>();
+  const rows: DemoImportRow[] = parsed.map(({ location, definition: raw }) => {
+    const definition = { ...raw };
+    const rawFeatures = importFeatures(raw);
+    delete definition["功能点"];
+    delete definition["功能点编号"];
+    const tokens = rawFeatures.length ? rawFeatures : defaultFeatureId ? [defaultFeatureId] : [];
+    const featureIds: string[] = [];
+    const invalid: string[] = [];
+    for (const value of tokens) {
+      const match = byId.get(value.toLowerCase()) || byName.get(value.toLowerCase());
+      if (match) featureIds.push(match);
+      else invalid.push(value);
+    }
+    const uniqueFeatures = [...new Set(featureIds)];
+    const firstNode = nodes.find((node) => node.featureId === uniqueFeatures[0]);
+    if (firstNode) {
+      if (!String(definition["测试模块"] ?? "").trim()) definition["测试模块"] = firstNode.featurePoint;
+      if (!String(definition["需求依据"] ?? "").trim()) definition["需求依据"] = firstNode.sourceRef || firstNode.featurePoint;
+    }
+    const code = String(definition["用例编号"] ?? "").trim();
+    const signature = token(definition);
+    let action: TicketImportAction = "new";
+    let existingCode = "";
+    let reason = "";
+    if (seenCode.has(code)) {
+      const earlier = seenCode.get(code)!;
+      if (earlier.signature === signature) {
+        action = "unchanged";
+        existingCode = code;
+        earlier.row.featureIds = [...new Set([...earlier.row.featureIds, ...uniqueFeatures])];
+        reason = `与${earlier.location}重复，已自动合并`;
+      } else {
+        action = "conflict";
+        existingCode = code;
+        reason = `用例编号与${earlier.location}重复但内容不同`;
+      }
+    } else if (seenSig.has(signature)) {
+      action = "merged";
+      existingCode = seenSig.get(signature)!;
+      reason = `与${locations.get(existingCode) ?? existingCode}内容相同，复用已有用例`;
+    } else if (existing.has(code)) {
+      existingCode = code;
+      const same = token(existing.get(code)!.definition) === signature;
+      action = same ? "unchanged" : "update";
+      reason = same ? "当前提测单已有完全相同用例" : "用例编号已存在，确认后更新为待评审版本";
+    } else if (bySig.has(signature)) {
+      action = "merged";
+      existingCode = bySig.get(signature)!;
+      reason = "内容与当前提测单已有用例相同，复用已有编号";
+    }
+    if (invalid.length || !uniqueFeatures.length) {
+      if (action !== "conflict") action = "unmapped";
+      reason = `${reason ? reason + "；" : ""}未匹配功能点：${invalid.join("、") || "未指定"}`;
+    }
+    const row: DemoImportRow = {
+      location,
+      code,
+      title: String(definition["用例标题"] ?? code),
+      priority: String(definition["优先级"] ?? ""),
+      action,
+      existingCode,
+      featureIds: uniqueFeatures,
+      reason,
+      libraryMatch: false,
+      signature,
+      definition,
+    };
+    if (!seenCode.has(code)) seenCode.set(code, { signature, location, row });
+    if (!seenSig.has(signature)) seenSig.set(signature, code);
+    if (!locations.has(code)) locations.set(code, location);
+    return row;
+  });
+  const counts = { new: 0, update: 0, unchanged: 0, merged: 0, conflict: 0, unmapped: 0 };
+  for (const row of rows) counts[row.action as keyof typeof counts]++;
+  const tokenValue = JSON.stringify([t.id, defaultFeatureId, counts, rows.map((row) => [row.code, row.signature, row.action, row.existingCode, row.featureIds])]);
+  return { rows, counts, token: tokenValue };
+}
+
+export async function ticketImport(
+  space: Space,
+  t: Ticket,
+  file: File,
+  featureId = "",
+  expected?: string,
+): Promise<TicketImportPreview | TicketImportResult> {
+  const data = new FormData();
+  data.set("file", file);
+  if (featureId) data.set("featureId", featureId);
+  if (expected) data.set("token", expected);
+  if (space === "team") {
+    const result = await api(`tickets/${t.id}/review/import/${expected ? "confirm" : "preview"}`, "POST", data);
+    if (expected) changed.value++;
+    return result;
+  }
+  const parsed = await api("case-library/parse?allowDuplicates=true", "POST", data) as { rows: { location: string; definition: Definition }[] };
+  const plan = demoImportPlan(t, parsed.rows, featureId);
+  if (!expected) {
+    return {
+      total: plan.rows.length,
+      added: plan.counts.new,
+      updated: plan.counts.update,
+      skipped: plan.counts.unchanged,
+      merged: plan.counts.merged,
+      conflict: plan.counts.conflict,
+      unmapped: plan.counts.unmapped,
+      token: plan.token,
+      rows: plan.rows.slice(0, 200).map(({ definition: _definition, signature: _signature, ...row }) => row),
+    };
+  }
+  if (expected !== plan.token) throw Error("用例或功能树已变化，请重新预览文件");
+  const blocked = plan.rows.filter((row) => row.action === "conflict" || row.action === "unmapped");
+  if (blocked.length) throw Error("导入文件仍有冲突或未匹配功能点");
+  const d = detail(t.id);
+  d.caseFeatures ??= {};
+  for (const row of plan.rows) {
+    if (row.action === "new" || row.action === "update") d.drafts[row.code] = row.definition;
+    const target = row.action === "unchanged" || row.action === "merged" ? row.existingCode : row.code;
+    for (const feature of row.featureIds) {
+      d.caseFeatures[target] = [...new Set([...(d.caseFeatures[target] ?? []), feature])];
+      if (row.action === "new" || row.action === "update") {
+        d.approvals[row.code] = { token: token(row.definition), decision: "pending" };
+      }
+    }
+  }
+  write(t.id, d);
+  return {
+    added: plan.counts.new,
+    updated: plan.counts.update,
+    skipped: plan.counts.unchanged,
+    merged: plan.counts.merged,
+    linked: new Set(plan.rows.flatMap((row) => row.featureIds.map((feature) => `${row.existingCode || row.code}:${feature}`))).size,
+    total: plan.rows.length,
+    changedCodes: plan.rows.filter((row) => row.action === "new" || row.action === "update").map((row) => row.code),
+  };
 }
 function targetOf(t: Ticket): Target {
   return {

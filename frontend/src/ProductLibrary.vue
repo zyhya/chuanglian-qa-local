@@ -4,6 +4,7 @@ import { FolderPlus, Layers, Upload } from "lucide-vue-next";
 import Modal from "./Modal.vue";
 import CaseImport from "./CaseImport.vue";
 import ProductCaseScript from "./ProductCaseScript.vue";
+import { priorityClass, priorityLabel } from "./caseMeta";
 import { catalogPage, type CatalogPage } from "./productCases";
 import { changed, saveSuite, text, type Revision, type Suite } from "./quality";
 import type { Catalog, Entry } from "./catalog";
@@ -220,6 +221,7 @@ function sourceHref(s: Revision["source"]) {
             <tr>
               <th>用例</th>
               <th>模块</th>
+              <th>优先级</th>
               <th>当前修订</th>
               <th>来源</th>
             </tr>
@@ -260,6 +262,7 @@ function sourceHref(s: Revision["source"]) {
                 </details>
               </td>
               <td>{{ r.definition["测试模块"] || "—" }}</td>
+              <td><span class="priority-badge" :class="priorityClass(r.definition)">{{ priorityLabel(r.definition) }}</span></td>
               <td>
                 第 {{ r.version }} 版
                 <small v-if="releasedVersion">{{ releasedVersion }} 上线</small>

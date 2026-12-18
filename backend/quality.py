@@ -65,6 +65,23 @@ def setup(db):
     CREATE TABLE IF NOT EXISTS qa_review_needed(revision INTEGER PRIMARY KEY REFERENCES qa_revisions(id));
     CREATE TABLE IF NOT EXISTS qa_case_imports(product INTEGER REFERENCES products(id),
       token TEXT NOT NULL, summary TEXT NOT NULL, PRIMARY KEY(product,token));
+    CREATE TABLE IF NOT EXISTS qa_ticket_functions(
+      ticket INTEGER NOT NULL REFERENCES tickets(id), feature_id TEXT NOT NULL,
+      parent_id TEXT NOT NULL DEFAULT '', feature_point TEXT NOT NULL,
+      source_type TEXT NOT NULL DEFAULT '', source_ref TEXT NOT NULL DEFAULT '',
+      risk_level TEXT NOT NULL DEFAULT '', paths TEXT NOT NULL DEFAULT '{}',
+      declared_status TEXT NOT NULL DEFAULT 'uncovered', uncovered_reason TEXT NOT NULL DEFAULT '',
+      sort_order INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL,
+      PRIMARY KEY(ticket,feature_id));
+    CREATE TABLE IF NOT EXISTS qa_ticket_case_functions(
+      ticket INTEGER NOT NULL REFERENCES tickets(id), feature_id TEXT NOT NULL, code TEXT NOT NULL,
+      source TEXT NOT NULL DEFAULT 'matrix', updated INTEGER NOT NULL,
+      PRIMARY KEY(ticket,feature_id,code));
+    CREATE TABLE IF NOT EXISTS qa_ticket_case_imports(
+      ticket INTEGER NOT NULL REFERENCES tickets(id), token TEXT NOT NULL, summary TEXT NOT NULL,
+      PRIMARY KEY(ticket,token));
+    CREATE INDEX IF NOT EXISTS qa_ticket_case_functions_code
+      ON qa_ticket_case_functions(ticket,code);
     CREATE INDEX IF NOT EXISTS qa_revision_signatures ON qa_revisions(signature);
     CREATE TABLE IF NOT EXISTS qa_report_targets(
       ticket INTEGER REFERENCES tickets(id), ref TEXT, target TEXT NOT NULL, PRIMARY KEY(ticket,ref));
@@ -339,11 +356,13 @@ def review(db, tid, rows, action, resume):
             raise ValueError("继续执行使用本轮已评审的用例")
         resume = True
     if action == "revise":
+        pending = [r for r in review_rows(db, tid) if r["decision"] != "approved"]
         if (
             rows
             or resume
             or not coverage(db, tid)[1]
-            or not json.loads(ticket["result"] or "{}").get("awaitingQA")
+            or ticket["status"] != "blocked"
+            or not pending
         ):
             raise ValueError("本单没有待重新评审的设计")
         db.execute(
@@ -383,6 +402,10 @@ def review(db, tid, rows, action, resume):
                     ON CONFLICT(ticket_id,code) DO UPDATE SET definition=excluded.definition,outcome=NULL""",
                     (tid, code, encode(definition)),
                 )
+            if feature_id := row.get("featureId"):
+                from . import ticket_functions
+
+                ticket_functions.link_case(db, tid, code, feature_id, "manual")
         elif not old:
             raise ValueError("用例不存在")
         elif (

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { api } from "./api";
+import { priorityClass, priorityLabel } from "./caseMeta";
 import type { Catalog } from "./catalog";
 import type { Space, Ticket } from "./tickets";
 import {
@@ -173,6 +174,7 @@ async function fill() {
           <summary>
             {{ r.code }} ·
             {{ r.definition?.["用例标题"] || "缺少当批用例定义" }}
+            <span v-if="r.definition" class="priority-badge" :class="priorityClass(r.definition)">{{ priorityLabel(r.definition) }}</span>
           </summary>
           <p>{{ text(r.definition?.["操作步骤"]) }}</p>
           <p>{{ text(r.definition?.["预期结果"]) }}</p>

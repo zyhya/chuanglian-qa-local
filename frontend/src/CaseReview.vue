@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onActivated, onDeactivated, ref, watch } from "vue";
-import { Archive, ListChecks, Plus, Search } from "lucide-vue-next";
+import { Archive, ListChecks, Plus, Search, Upload } from "lucide-vue-next";
 import Modal from "./Modal.vue";
 import CaseDataPlan from "./CaseDataPlan.vue";
+import TicketCaseImport from "./TicketCaseImport.vue";
+import { priorityClass, priorityLabel } from "./caseMeta";
 import type { Space, Ticket } from "./tickets";
 import type { Catalog } from "./catalog";
 import {
@@ -14,6 +16,7 @@ import {
   type ReviewRow,
   type ReviewBook,
   type Definition,
+  type FunctionNode,
 } from "./quality";
 import PreflightPanel from "./PreflightPanel.vue";
 const p = defineProps<{
@@ -29,6 +32,11 @@ const b = ref<ReviewBook>(),
   busy = ref(false),
   editor = ref<Definition>(),
   old = ref<ReviewRow>(),
+  editorFeature = ref<FunctionNode>(),
+  selectedFeatureId = ref(""),
+  selectInitialized = ref(""),
+  importOpen = ref(false),
+  importFeatureId = ref(""),
   check = ref<InstanceType<typeof PreflightPanel>>();
 const fields = [
   "用例标题",
@@ -45,18 +53,22 @@ const scope = ref<"all" | "pending" | "approved">("all");
 const coverageOpen = ref(false);
 const refresh = ref(0);
 const pageSize = 15;
+const functionNodes = computed(() => b.value?.functionTree?.nodes ?? []);
+const functionSummary = computed(() => b.value?.functionTree?.summary);
+const selectedFunction = computed(() => functionNodes.value.find((node) => node.featureId === selectedFeatureId.value));
 const visibleRows = computed(() => {
   const term = reviewQuery.value.trim().toLowerCase();
   return (b.value?.cases ?? []).filter(r => {
     const approved = r.decision === "approved";
     const inScope = scope.value === "all" || (scope.value === "approved" ? approved : !approved);
-    return inScope && (r.code + " " + r.definition["用例标题"]).toLowerCase().includes(term);
+    const inFunction = !selectedFunction.value || selectedFunction.value.caseIds.includes(r.code);
+    return inScope && inFunction && (r.code + " " + r.definition["用例标题"]).toLowerCase().includes(term);
   });
 });
 const pageCount = computed(() =>
   Math.max(1, Math.ceil(visibleRows.value.length / pageSize)),
 );
-watch([reviewQuery, scope], () => {
+watch([reviewQuery, scope, selectedFeatureId], () => {
   reviewPage.value = 1;
   ids.value = [];
 });
@@ -74,6 +86,15 @@ function reviewLabel(r: ReviewRow) {
   if (r.decision === "approved") return r.reviewSource === "two-rounds" ? "两轮评审通过" : "已评审";
   return r.decision === "returned" ? "已退回" : "待评审";
 }
+const functionStateLabel: Record<string, string> = {
+  covered: "已覆盖", pending: "待复核", uncovered: "未覆盖", excluded: "已排除",
+};
+const functionStateTone: Record<string, string> = {
+  covered: "positive", pending: "warning", uncovered: "negative", excluded: "active",
+};
+function selectFeature(featureId: string) {
+  selectedFeatureId.value = featureId;
+}
 const canContinue = computed(() => b.value?.waiting && reviewed.value.length > 0 &&
   !pendingCount.value && !b.value.coverage.some(unit => unit.gap));
 const reviewUpdates = watch(
@@ -85,6 +106,14 @@ const reviewUpdates = watch(
       const data = await loadReview(p.space, p.ticket);
       if (ok) {
         b.value = data;
+        const key = p.space + ":" + p.ticket.id;
+        const nodes = data.functionTree?.nodes ?? [];
+        if (selectInitialized.value !== key) {
+          selectedFeatureId.value = nodes.find((node) => node.state === "uncovered")?.featureId || nodes[0]?.featureId || "";
+          selectInitialized.value = key;
+        } else if (selectedFeatureId.value && !nodes.some((node) => node.featureId === selectedFeatureId.value)) {
+          selectedFeatureId.value = "";
+        }
         ids.value = ids.value.filter((id) =>
           data.cases.some((r) => r.code === id && r.decision === "approved"),
         );
@@ -115,12 +144,35 @@ async function storeApproved() {
     busy.value = false;
   }
 }
-function edit(row?: ReviewRow) {
+function edit(row?: ReviewRow, feature?: FunctionNode) {
   old.value = row;
+  editorFeature.value = row ? undefined : feature;
   editor.value = row
     ? JSON.parse(JSON.stringify(row.definition))
-    : { 用例编号: "", 用例标题: "", 备注: "", 优先级: "中" };
+    : {
+        用例编号: "",
+        用例标题: "",
+        测试模块: feature?.featurePoint ?? "",
+        需求依据: feature?.sourceRef ?? "",
+        优先级: "中",
+        备注: "",
+      };
   err.value = "";
+}
+function startImport(feature?: FunctionNode) {
+  importFeatureId.value = feature?.featureId || selectedFeatureId.value || functionNodes.value[0]?.featureId || "";
+  importOpen.value = true;
+  notice.value = "";
+}
+function importDone(message: string) {
+  importOpen.value = false;
+  notice.value = message;
+  refresh.value++;
+}
+function closeEditor() {
+  if (busy.value) return;
+  editor.value = undefined;
+  editorFeature.value = undefined;
 }
 async function act(action: "edit" | "revise" | "resume") {
   if (busy.value) return;
@@ -150,11 +202,12 @@ async function act(action: "edit" | "revise" | "resume") {
     }
     const rows =
       action === "edit"
-        ? [{ code: editor.value!["用例编号"], definition: editor.value, token: old.value?.token ?? "" }]
+        ? [{ code: editor.value!["用例编号"], definition: editor.value, token: old.value?.token ?? "", featureId: editorFeature.value?.featureId }]
         : [];
     await decide(p.space, p.ticket, action, rows, action === "resume");
     ids.value = [];
     editor.value = undefined;
+    editorFeature.value = undefined;
     notice.value =
       action === "revise"
         ? "已提交执行器重新核对设计。"
@@ -185,11 +238,54 @@ async function act(action: "edit" | "revise" | "resume") {
         <div class="case-utilities">
           <button v-if="b.coverage.length" class="case-utility" :aria-expanded="coverageOpen"
             aria-controls="case-coverage" @click="coverageOpen = !coverageOpen">
-            <ListChecks :size="16" aria-hidden="true" />验收覆盖
+            <ListChecks :size="16" aria-hidden="true" />验收覆盖明细
           </button>
-          <button class="btn small" :disabled="b.active" @click="edit()"><Plus :size="15" aria-hidden="true" />补充用例</button>
+          <button v-if="functionNodes.length" class="btn small" :disabled="b.active" @click="startImport(selectedFunction)">
+            <Upload :size="15" aria-hidden="true" />导入用例
+          </button>
+          <button class="btn small" :disabled="b.active" @click="edit(undefined, selectedFunction)"><Plus :size="15" aria-hidden="true" />补充用例</button>
         </div>
       </div>
+      <section v-if="functionNodes.length" class="function-workspace" aria-label="功能树覆盖情况">
+        <header class="function-workspace-head">
+          <div>
+            <h3>功能树与覆盖情况</h3>
+            <small v-if="functionSummary">共 {{ functionSummary.total }} 个功能点 · 已覆盖 {{ functionSummary.covered }} · 待复核 {{ functionSummary.pending }} · 未覆盖 {{ functionSummary.uncovered }}<template v-if="functionSummary.excluded"> · 已排除 {{ functionSummary.excluded }}</template></small>
+          </div>
+          <button type="button" class="text-btn" :aria-pressed="!selectedFeatureId" @click="selectFeature('')">查看全部用例</button>
+        </header>
+        <div class="function-workspace-grid">
+          <nav class="function-tree" aria-label="功能点列表">
+            <button v-for="node in functionNodes" :key="node.featureId" type="button"
+              :aria-pressed="selectedFeatureId === node.featureId" @click="selectFeature(node.featureId)">
+              <span><strong>{{ node.featurePoint }}</strong><code>{{ node.featureId }}</code></span>
+              <span class="case-chip" :class="functionStateTone[node.state]">{{ functionStateLabel[node.state] }} · {{ node.caseIds.length }}</span>
+            </button>
+          </nav>
+          <div v-if="selectedFunction" class="function-detail">
+            <div class="function-detail-head">
+              <div><h4>{{ selectedFunction.featurePoint }}</h4><code>{{ selectedFunction.featureId }}</code></div>
+              <span class="case-chip" :class="functionStateTone[selectedFunction.state]">{{ functionStateLabel[selectedFunction.state] }}</span>
+            </div>
+            <p v-if="selectedFunction.sourceRef" class="field-help">需求依据 · {{ selectedFunction.sourceRef }}</p>
+            <ul v-if="selectedFunction.paths.length" class="function-paths">
+              <li v-for="path in selectedFunction.paths" :key="path.key"><strong>{{ path.label }}</strong>{{ path.value }}</li>
+            </ul>
+            <p v-if="selectedFunction.state === 'uncovered' && selectedFunction.uncoveredReason" class="function-gap">未覆盖原因 · {{ selectedFunction.uncoveredReason }}</p>
+            <div v-if="selectedFunction.linkedCases.length" class="function-cases">
+              <strong>关联用例（{{ selectedFunction.linkedCases.length }}）</strong>
+              <div><button v-for="item in selectedFunction.linkedCases" :key="item.code" type="button" class="text-btn"
+                @click="reviewQuery = item.code">{{ item.code }} · {{ item.title }}</button></div>
+            </div>
+            <p v-else class="field-help">该功能点尚未关联用例。</p>
+            <div class="case-utilities">
+              <button type="button" class="btn small" :disabled="b.active" @click="startImport(selectedFunction)"><Upload :size="14" aria-hidden="true" />导入用例到该功能点</button>
+              <button type="button" class="btn small" :disabled="b.active" @click="edit(undefined, selectedFunction)"><Plus :size="14" aria-hidden="true" />新增一条</button>
+            </div>
+          </div>
+          <div v-else class="function-detail muted">选择左侧功能点查看覆盖要求，或点击「查看全部用例」恢复完整列表。</div>
+        </div>
+      </section>
       <section v-if="coverageOpen && b.coverage.length" id="case-coverage" class="case-coverage" aria-label="验收要点与覆盖情况">
         <h3>验收要点与覆盖情况</h3>
         <dl v-for="u in b.coverage" :key="u.id">
@@ -208,11 +304,11 @@ async function act(action: "edit" | "revise" | "resume") {
           <dd v-else>{{ u.caseIds.join("、") || (u.excluded ? "已说明排除依据" : "尚未覆盖") }}</dd>
         </dl>
       </section>
-      <div v-if="b.waiting" class="review-next">
+      <div v-if="b.waiting || pendingCount > 0" class="review-next">
         <PreflightPanel v-if="canContinue" ref="check" :space="space" :project-id="ticket.projectId"
           :product-id="ticket.productId" :agent-id="ticket.agentId" :environments="ticket.testEnvironments ?? []" />
         <div class="case-utilities">
-          <button class="btn small" :disabled="busy" @click="act('revise')">提交执行器重新评审</button>
+          <button class="btn small" :disabled="busy || b.active" @click="act('revise')">提交执行器重新评审</button>
           <button v-if="canContinue" class="btn primary small" :disabled="busy || b.active" @click="act('resume')">继续执行</button>
         </div>
       </div>
@@ -231,7 +327,7 @@ async function act(action: "edit" | "revise" | "resume") {
               :indeterminate="ids.length > 0 && !allSelected" :disabled="!selectable.length" @change="selectAll"
               aria-label="选择当前筛选范围全部已评审用例" title="选择当前筛选范围全部已评审用例" />
               <span>全选当前范围已评审用例</span></label></th>
-            <th scope="col">用例名称 / 编号</th><th scope="col" class="case-status-cell">评审状态</th>
+            <th scope="col">用例名称 / 编号</th><th scope="col">优先级</th><th scope="col" class="case-status-cell">评审状态</th>
             <th scope="col" class="case-action-cell">操作</th>
           </tr></thead>
           <tbody><tr v-for="r in visibleRows.slice((reviewPage - 1) * pageSize, reviewPage * pageSize)"
@@ -239,13 +335,14 @@ async function act(action: "edit" | "revise" | "resume") {
             <td class="case-check-cell"><input v-model="ids" type="checkbox" :value="r.code"
               :aria-label="'选择评审用例 ' + r.code" :disabled="r.decision !== 'approved'" /></td>
             <td class="case-name-cell"><span class="case-title">{{ r.definition["用例标题"] }}</span><code>{{ r.code }}</code></td>
+            <td class="case-priority-cell"><span class="priority-badge" :class="priorityClass(r.definition)">{{ priorityLabel(r.definition) }}</span></td>
             <td class="case-status-cell"><span class="case-chip" :class="r.decision === 'approved' ? 'positive' : 'warning'">{{ reviewLabel(r) }}</span></td>
             <td class="case-action-cell"><button class="text-btn" :aria-label="(b.active ? '查看 ' : '查看 / 修改 ') + r.code"
               @click="edit(r)">{{ b.active ? "查看" : "查看 / 修改" }}</button></td>
           </tr></tbody>
         </table>
         <div v-if="!visibleRows.length" class="case-list-empty" role="status">
-          <p>{{ reviewQuery ? "没有符合筛选条件的用例" : scope === "pending" ? "没有待评审的用例" : "没有已评审的用例" }}</p>
+          <p>{{ reviewQuery ? "没有符合筛选条件的用例" : selectedFunction ? "该功能点尚未关联符合条件的用例" : scope === "pending" ? "没有待评审的用例" : "没有已评审的用例" }}</p>
           <button v-if="reviewQuery" class="text-btn" @click="reviewQuery = ''">清除搜索</button>
         </div>
         <div class="case-list-footer">
@@ -259,10 +356,22 @@ async function act(action: "edit" | "revise" | "resume") {
       </template>
       <div v-else class="case-list-empty"><p>暂无可评审的用例。</p></div>
     </template>
-    <Modal v-if="editor" :title="old ? (b?.active ? '查看用例' : '查看 / 修改用例') : '补充用例'" wide @close="!busy && (editor = undefined)">
+    <TicketCaseImport v-if="importOpen && b" :space="space" :catalog="catalog" :ticket="ticket"
+      :tree="b.functionTree" :initial-feature-id="importFeatureId"
+      @close="importOpen = false" @done="importDone" />
+    <Modal v-if="editor" :title="old ? (b?.active ? '查看用例' : '查看 / 修改用例') : '补充用例'" wide @close="closeEditor">
       <form @submit.prevent="!b?.active && act('edit')">
         <div class="modal-body form-body">
+          <p v-if="editorFeature" class="field-help">将关联到功能点 · {{ editorFeature.featureId }} {{ editorFeature.featurePoint }}</p>
           <label class="field">用例编号<input v-model.trim="editor['用例编号']" :disabled="!!old || b?.active" /></label>
+          <label class="field">优先级
+            <select v-model="editor['优先级']" :disabled="b?.active">
+              <option value="">未标注</option>
+              <option value="高">高</option>
+              <option value="中">中</option>
+              <option value="低">低</option>
+            </select>
+          </label>
           <label v-for="k in fields" :key="k" class="field">{{ k }}
             <textarea :value="text(editor[k])" :readonly="b?.active" @input="editor[k] = ($event.target as HTMLTextAreaElement).value" />
           </label>
@@ -270,7 +379,7 @@ async function act(action: "edit" | "revise" | "resume") {
           <p v-if="err" class="error" role="alert">{{ err }}</p>
         </div>
         <footer class="modal-foot">
-          <button type="button" class="btn" :disabled="busy" @click="editor = undefined">{{ b?.active ? "关闭" : "取消" }}</button>
+          <button type="button" class="btn" :disabled="busy" @click="closeEditor">{{ b?.active ? "关闭" : "取消" }}</button>
           <button v-if="!b?.active" class="btn primary" :disabled="busy" type="submit">保存待评审版本</button>
         </footer>
       </form>

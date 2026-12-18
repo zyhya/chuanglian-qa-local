@@ -2357,3 +2357,12 @@ td time {
 .check-row span { flex:1 1 12rem; }
 .quality-row, .quality-check, .quality-item { overflow-wrap:anywhere; }
 @media (max-width:640px) { .quality-actions { justify-content:flex-start; } .quality-row { align-items:start; } .quality-check, .quality-item, .quality-editor { padding:.65rem; } }
+.priority-badge {
+  display:inline-flex; align-items:center; min-width:2.6rem; justify-content:center;
+  padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600;
+  line-height:1.5; white-space:nowrap; border:1px solid transparent;
+}
+.priority-high { color:#963644; background:#fcecef; border-color:#f3ccd4; }
+.priority-medium { color:#835217; background:#fbf0dd; border-color:#eddaae; }
+.priority-low { color:#176347; background:#e8f5ee; border-color:#c5e3d3; }
+.priority-none { color:var(--secondary); background:var(--ground); border-color:var(--line); }

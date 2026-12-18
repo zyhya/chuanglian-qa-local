@@ -21,7 +21,7 @@ from .store import Store, now
 from .execution_reports import scope_complete, tally, verified_batches
 from . import quality, execution_resume, regression, regression_run as regression_worker
 from .run_access import run_access
-from . import case_activity, casefiles, casework, progress, coverage_audit, providers, requirement_qa, impact, skill_library, zcode_runtime
+from . import case_activity, casefiles, casework, progress, coverage_audit, providers, requirement_qa, impact, skill_library, zcode_runtime, ticket_functions
 
 WORKER_HEARTBEAT_INTERVAL = 12
 WAIT_FOR_REPLY_GRACE = 30
@@ -971,6 +971,9 @@ class Runner:
                     if not db.execute(f"SELECT 1 FROM {table} WHERE id=? AND lease=?", (ident, lease)).fetchone():
                         raise ValueError("本批任务已停止")
                     quality.capture_coverage(db, job["id"], contract, redact.fields(audit))
+                    matrix = read_json(root, root / "projects" / project / "artifacts/coverage_matrix.json")
+                    if matrix:
+                        ticket_functions.capture_matrix(db, job["id"], matrix)
             return review_id
 
         async def review_design_with_one_repair(rows, *, pack=None, skip_independent=False):
@@ -1769,6 +1772,13 @@ class Runner:
                         ),
                         encoding="utf-8",
                     )
+            function_review = not direct and (
+                (task is not None and task["mode"] == "design")
+                or (task is None and not after_full_design and previous_job.get("phase") != "execution")
+            )
+            function_snapshot = False
+            if function_review:
+                function_snapshot = ticket_functions.write_run_snapshot(self.store, job["id"], root)
             inputs = []
             for index, item in enumerate(job.get("attachments", []), 1):
                 material = self.store.material(job["id"], item["id"])
@@ -1900,6 +1910,8 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
             if job.get("continuation") and not direct:
                 continuation_note = "\n这是同一批次的继续执行。先读取已有 workflow_state.json、问题、用例草稿和评审产物，从中断的环节继续，按最新产品回复复核受影响的内容，保留已核实的工作及编号。"
                 instructions += continuation_note
+            if function_snapshot and function_review:
+                instructions += "\n本单已有功能树快照 inputs/ticket-functions.json。保留已有 feature_id、功能点来源与人工补充用例关联，不得删除人工新增用例。更新 artifacts/coverage_matrix.json 时保留这些关联，新发现的功能点追加为新的 feature_id。"
             if runtime == "codex" and builtin_skill and self.review_supported and (not task or task["mode"] == "execute"):
                 execution_permissions = ["--approve-for-me"]
                 instructions += "\n若本单已选 pytest 节点因本机连接权限被阻塞，可仅针对该节点访问提交的测试环境发起标准权限评审。说明用例编号、测试目标及读写范围。评审拒绝即记录阻塞。"

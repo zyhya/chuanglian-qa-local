@@ -5,6 +5,7 @@ import Modal from "./Modal.vue";
 import BlockReason from "./BlockReason.vue";
 import { explainBlockReason } from "./blockReasons";
 import ExecutionHistory from "./ExecutionHistory.vue";
+import { priorityClass, priorityLabel } from "./caseMeta";
 import { reportFileUrl, type BatchReport } from "./executionReports";
 import { api } from "./api";
 import { createUuid } from "./uuid";
@@ -508,6 +509,7 @@ onBeforeUnmount(() => {
                   <span>全选当前筛选范围（含其他页）</span></label>
               </th>
               <th scope="col">用例名称 / 编号</th><th scope="col" class="case-scope-cell">用例范围</th>
+              <th scope="col">优先级</th>
               <th scope="col" class="case-status-cell">执行状态</th><th v-if="!readOnly" scope="col" class="case-action-cell">操作</th>
             </tr></thead>
             <tbody><tr v-for="{ c, block } in visible" :key="c.id" :class="{ picked: selected.includes(c.id) }">
@@ -525,6 +527,7 @@ onBeforeUnmount(() => {
                 <span class="case-kind" :class="{ smoke: c.smoke }">{{ c.smoke ? "冒烟" : "非冒烟" }}</span>
                 <small v-if="c.manual" class="case-manual">需手动</small>
               </td>
+              <td class="case-priority-cell"><span class="priority-badge" :class="priorityClass(c.definition)">{{ priorityLabel(c.definition) }}</span></td>
               <td class="case-status-cell"><div class="case-badges">
                 <span class="case-chip" :class="statusTone[statusOf(c)]">{{ statusOf(c) }}</span>
                 <span v-if="manuallyPassed(c)" class="case-acceptance" :title="manualPassNote(c)">手动通过</span>
