@@ -191,7 +191,7 @@ function clearFilters() {
               <span class="mobile-field-label">测试范围</span><span>{{ ticket.suite ? suites[ticket.suite] : "未记录" }}</span>
             </td>
             <td class="ticket-status-cell">
-              <TicketStatusBadge :ticket="ticket" :qa-href="recent ? link(ticket.id, true) : undefined" />
+              <TicketStatusBadge :ticket="ticket" :progress="progressById[ticket.id]" :qa-href="recent ? link(ticket.id, true) : undefined" />
               <small v-if="ticket.smokeOutcome && recent && ticket.designSupplementStatus" class="supplement-status">
                 {{ supplementLabels[ticket.designSupplementStatus] }}
               </small>

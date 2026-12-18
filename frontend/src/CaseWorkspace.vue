@@ -74,6 +74,11 @@ const locked = computed(
     activeRuns.value.some((r) => r.mode === "design"),
 );
 const executionLocked = computed(() => locked.value || Boolean(props.ticket.result?.awaitingQA || activity.value?.executionBlock));
+const blockingNotice = computed(() => {
+  if (props.ticket.status !== "blocked") return "";
+  if (props.ticket.result?.awaitingQA && props.ticket.result.note) return props.ticket.result.note;
+  return activity.value?.executionBlock || "";
+});
 const occupied = computed(
   () => new Set(activeRuns.value.flatMap((r) => r.caseIds)),
 );
@@ -488,11 +493,8 @@ onBeforeUnmount(() => {
             :agent-id="ticket.agentId" :environments="ticket.testEnvironments ?? []" />
         </div>
         <p v-for="run in activeSelections" :key="run.id" class="case-progress-summary" role="status">{{ runSummary(run) }}</p>
-        <p v-if="book.cases.length && activity?.executionBlock" class="notice" role="status">
-          执行已阻塞。{{ activity.executionBlock }}
-        </p>
-        <p v-else-if="ticket.result?.awaitingQA && ticket.productId && !ticket.reviewPreflight" class="notice" role="status">
-          {{ ticket.result.note || "本批次等待确认。" }}
+        <p v-if="book.cases.length && blockingNotice" class="notice" role="status">
+          {{ blockingNotice }}
           <button v-if="!readOnly && !ticket.sourceTicketId && !ticket.reviewPreflightState" class="text-btn" @click="$emit('review')">查看用例评审</button>
         </p>
         <div v-if="!book.cases.length" class="case-list-empty">

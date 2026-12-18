@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import StageHint from "./StageHint.vue";
-import { acceptanceStates, reviewPreflightLabels, ticketStates, ticketStatus, type TicketStatusDisplay } from "./tickets";
+import { acceptanceStates, reviewPreflightLabels, ticketStates, ticketStatus, type StageSnapshot, type TicketStatusDisplay } from "./tickets";
 
-const props = defineProps<{ ticket: TicketStatusDisplay; qaHref?: string }>();
+const props = defineProps<{ ticket: TicketStatusDisplay; qaHref?: string; progress?: StageSnapshot }>();
 const smokeLabels = { passed: "冒烟通过", failed: "冒烟未通过", blocked: "冒烟阻塞" } as const;
 const originalLabel = computed(() => ticketStates[ticketStatus(props.ticket.status, props.ticket.resultSuite)]);
 const reviewPreflight = computed(() => props.ticket.reviewPreflight?.state ?? props.ticket.reviewPreflightState);
@@ -15,7 +15,22 @@ const qaBadge = computed(() => {
   if (status === "queued") return {label: "答复评审排队中", tone: "queued"};
   return {label: "答复待评审", tone: "blocked"};
 });
+const reviewBlocked = computed(() => {
+  const ticket = props.ticket;
+  if (ticket.status !== "blocked" || ticket.acceptance?.state !== "review" || ticket.reviewPreflightState || ticket.smokeOutcome) return false;
+  const stage = props.progress?.stage ?? ticket.progress?.stage ?? "";
+  if (stage && /评审|需求答疑/.test(stage)) return true;
+  const result = ticket.result;
+  return Boolean(result && !result.counts && !result.runId && /评审|复核|覆盖|答疑/.test(result.note || ""));
+});
 const snapshot = computed(() => {
+  if (reviewBlocked.value) {
+    return {
+      stage: "评审阻塞",
+      tone: "blocked",
+      detail: props.progress?.detail || props.ticket.result?.note || "需求或用例评审尚未通过，暂未进入测试执行。",
+    };
+  }
   const { status, acceptance, resultSuite, suite, smokeOutcome } = props.ticket;
   if (!acceptance || status === "queued" || status === "running" || acceptance.state === "pending") return;
   const lines = [

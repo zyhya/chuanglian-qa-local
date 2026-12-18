@@ -61,6 +61,7 @@ onBeforeUnmount(hide);
 .acceptance-label.pending { background: #edf0f6; color: #495675; }
 .acceptance-label.repair { background: #fce9eb; color: #983642; }
 .acceptance-label.review { background: #fff4d9; color: #785312; }
+.acceptance-label.blocked { background: #fce9eb; color: #983642; }
 .acceptance-label.manual { background: #e9f2ff; color: #23529b; }
 .acceptance-label.retested { background: #dff5f1; color: #136454; }
 .stage-label:focus-visible, .acceptance-label:focus-visible { outline: 2px solid var(--primary, #7054cf); outline-offset: 3px; }

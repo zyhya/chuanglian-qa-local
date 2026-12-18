@@ -148,6 +148,7 @@ export type Ticket = Fields & {
   requirementQa?: RequirementQa;
   reviewPreflight?: ReviewPreflight | null;
   reviewPreflightState?: ReviewPreflightState | null;
+  progress?: StageSnapshot;
   preparationScope?: {total:number; exempt:string[]; otherBlocked:string[]} | null;
   dataPreparation?: DataPreparation | null;
   demoDataPreparation?: DataPreparationRow[];
@@ -188,7 +189,7 @@ export type Acceptance = {
   waived: number;
   outstanding: number;
 };
-export type TicketStatusDisplay = Pick<Ticket, "status" | "resultSuite" | "acceptance" | "smokeOutcome" | "requirementQa" | "reviewPreflight" | "reviewPreflightState"> & {
+export type TicketStatusDisplay = Pick<Ticket, "status" | "resultSuite" | "acceptance" | "smokeOutcome" | "requirementQa" | "reviewPreflight" | "reviewPreflightState" | "progress" | "result"> & {
   suite: TestSuite | null;
 };
 type ExecutionPreflight = { projectId: number; productId: number; agentId: number; environments: { id: number; name: string }[] };
