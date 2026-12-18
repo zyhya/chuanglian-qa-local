@@ -256,11 +256,13 @@ async function act(action: "edit" | "revise" | "resume") {
         </header>
         <div class="function-workspace-grid">
           <nav class="function-tree" aria-label="功能点列表">
-            <button v-for="node in functionNodes" :key="node.featureId" type="button"
-              :aria-pressed="selectedFeatureId === node.featureId" @click="selectFeature(node.featureId)">
-              <span><strong>{{ node.featurePoint }}</strong><code>{{ node.featureId }}</code></span>
-              <span class="case-chip" :class="functionStateTone[node.state]">{{ functionStateLabel[node.state] }} · {{ node.caseIds.length }}</span>
-            </button>
+            <div class="function-tree-list">
+              <button v-for="node in functionNodes" :key="node.featureId" type="button"
+                :aria-pressed="selectedFeatureId === node.featureId" @click="selectFeature(node.featureId)">
+                <span><strong>{{ node.featurePoint }}</strong><code>{{ node.featureId }}</code></span>
+                <span class="case-chip" :class="functionStateTone[node.state]">{{ functionStateLabel[node.state] }} · {{ node.caseIds.length }}</span>
+              </button>
+            </div>
           </nav>
           <div v-if="selectedFunction" class="function-detail">
             <div class="function-detail-head">

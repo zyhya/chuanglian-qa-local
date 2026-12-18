@@ -185,23 +185,32 @@
 }
 .function-workspace-head h3 { margin: 0 0 3px; font-size: 15px; }
 .function-workspace-head small { color: var(--secondary); font-size: 12px; }
-.function-workspace-grid { display: grid; grid-template-columns: minmax(230px, .9fr) minmax(0, 1.5fr); min-height: 180px; }
-.function-tree {
-  display: grid; align-content: start; gap: 4px; max-height: 360px; overflow: auto;
-  padding: 8px; border-right: 1px solid var(--line); background: #fafbfe;
+.function-workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(240px, .85fr) minmax(0, 1.55fr);
+  align-items: stretch;
+  min-height: 180px;
 }
-.function-tree > button {
+.function-tree {
+  position: relative; min-width: 0; min-height: 0; overflow: hidden;
+  border-right: 1px solid var(--line); background: #fafbfe;
+}
+.function-tree-list {
+  position: absolute; inset: 0; display: grid; align-content: start; gap: 4px;
+  padding: 8px; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+}
+.function-tree-list > button {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
   width: 100%; padding: 8px 9px; border: 1px solid transparent; border-radius: 7px;
   text-align: left; color: var(--ink); background: transparent;
 }
-.function-tree > button:hover { background: var(--ground); }
-.function-tree > button[aria-pressed=true] { border-color: #cfc8ef; background: var(--purple-soft); }
-.function-tree > button > span:first-child { min-width: 0; }
+.function-tree-list > button:hover { background: var(--ground); }
+.function-tree-list > button[aria-pressed=true] { border-color: #cfc8ef; background: var(--purple-soft); }
+.function-tree-list > button > span:first-child { min-width: 0; }
 .function-tree strong { display: block; font-size: 13px; line-height: 1.45; }
 .function-tree code { display: block; margin-top: 2px; color: var(--secondary); font-size: 11px; }
 .function-tree .case-chip { flex: none; }
-.function-detail { padding: 14px; display: grid; align-content: start; gap: 9px; min-width: 0; }
+.function-detail { padding: 14px 16px; display: grid; align-content: start; gap: 9px; min-width: 0; }
 .function-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .function-detail-head h4 { margin: 0; font-size: 15px; }
 .function-detail-head code { display: block; margin-top: 2px; color: var(--secondary); font-size: 12px; }
@@ -249,8 +258,9 @@
   .case-status-cell { grid-area: status; }
   .case-action-cell { grid-area: action; }
   .case-action-cell button { min-height: 28px; }
-  .function-workspace-grid { grid-template-columns: 1fr; }
-  .function-tree { max-height: 220px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .function-workspace-grid { grid-template-columns: 1fr; min-height: 0; }
+  .function-tree { overflow: visible; border-right: 0; border-bottom: 1px solid var(--line); }
+  .function-tree-list { position: static; max-height: 220px; }
   .ticket-case-table tbody .case-priority-cell { grid-area: priority; width: auto; }
   .ticket-case-table tbody tr {
     grid-template-columns: 16px auto minmax(0, 1fr) auto;
