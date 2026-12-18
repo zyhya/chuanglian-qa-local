@@ -426,3 +426,7 @@ async def test_manual_confirm_approves_pending_records_gaps_and_unlocks_gate(pla
         assert quality.manually_confirmed(db, tid)
         ticket = quality.ticket_row(db, tid)
         assert ticket["status"] == "blocked" and json.loads(ticket["result"])["reviewPreflight"]["state"] == "awaiting_start"
+    running = (await client.get("/api/tickets", params={"status": "running"})).json()
+    assert [item["id"] for item in running["items"]] == [tid]
+    counts = (await client.get("/api/dashboard")).json()["counts"]
+    assert counts.get("running") == 1 and counts.get("blocked", 0) == 0

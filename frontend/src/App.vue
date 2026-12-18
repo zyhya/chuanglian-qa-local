@@ -328,7 +328,9 @@ const filtered = computed(() => {
     if (demoPersonal.value && t.owner !== demoOwner.value) return false;
     if (term && ![t.title, t.project, t.version, t.owner, formatId(t.id)]
       .some(v => v.toLowerCase().includes(term))) return false;
+    const awaitingStart = t.status === "blocked" && t.reviewPreflightState === "awaiting_start";
     const matchesExecution = selectedStatus === "all" || selectedStatus === t.executionStatus
+      || (selectedStatus === "running" && awaitingStart)
       || selectedStatus === ticketStatus(t.smokeOutcome ?? t.executionStatus, t.resultSuite);
     const checkAcceptance = failureFilter ? matchesExecution : selectedStatus === "passed" && !matchesExecution;
     if (checkAcceptance && (t.status === "failed" || t.status === "blocked")) {
@@ -368,7 +370,9 @@ watch(() => JSON.stringify([page.value, listRefresh.value, changed.value,
 }, { immediate: true });
 const trendRecords = computed<TicketRow[]>(() => demo.value ? records.value.map(ticket => {
   const state = demoAcceptanceRows.value.get(ticket.id)?.state;
-  return state === "manual" || state === "retested" ? { ...ticket, status: "passed" as const } : ticket;
+  if (state === "manual" || state === "retested") return { ...ticket, status: "passed" as const };
+  if (ticket.status === "blocked" && ticket.reviewPreflightState === "awaiting_start") return { ...ticket, status: "running" as const };
+  return ticket;
 }) : records.value);
 const visible = computed<TicketRow[]>(() => demo.value
   ? demoPage.value.map(t => ({ ...t, status: t.executionStatus, agentName: t.execution?.agentName,

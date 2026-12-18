@@ -15,6 +15,8 @@ CURRENT_STATUS = """CASE
     WHEN tickets.status='queued' OR EXISTS (
         SELECT 1 FROM case_runs b WHERE b.ticket_id=tickets.id AND b.status='queued'
     ) THEN 'queued'
+    WHEN tickets.status='blocked'
+        AND json_extract(result,'$.reviewPreflight.state')='awaiting_start' THEN 'running'
     ELSE tickets.status END"""
 TicketStatusFilter = Literal[
     "draft", "queued", "running", "passed", "failed", "blocked",
