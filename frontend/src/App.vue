@@ -1619,7 +1619,7 @@ async function logout() {
               :href="`#${space}/${demoPersonal ? 'my-tickets' : 'tickets'}/${ticket.id}`" @click.stop>{{ ticket.reviewPreflightState === 'awaiting_start' ? '开始测试' : '查看执行前检查' }}</a>
             <button v-if="ticket.reviewPreflightState === 'awaiting_start'" type="button" class="text-btn"
               :aria-label="'按提测清单选测 ' + ticket.title" @click.stop="selectionTicket = ticket">清单选测</button>
-            <button v-if="!demoPersonal && !ticket.reviewPreflightState && !canStop(ticket) && ticket.status !== 'running' && ticket.status !== 'queued'"
+            <button v-if="!demoPersonal && !canStop(ticket) && ((!ticket.reviewPreflightState && ticket.status !== 'running' && ticket.status !== 'queued') || ticket.resumable)"
               class="text-btn" :disabled="retrying.has(ticket.id) || stopping.has(ticket.id) || loading"
               :aria-label="'手动执行 ' + ticket.title" @click.stop="manualTicket = ticket">手动执行</button>
             <button v-if="!demoPersonal && canStop(ticket)" class="text-btn danger"

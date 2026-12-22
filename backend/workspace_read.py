@@ -4,7 +4,7 @@ import json
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from typing import Literal
-from . import acceptance, casework, catalog, progress, requirement_qa, dispatch, review_preflight, smoke_design, ticket_drafts
+from . import acceptance, casework, catalog, execution_resume, progress, requirement_qa, dispatch, review_preflight, smoke_design, ticket_drafts
 
 SHANGHAI = timezone(timedelta(hours=8))
 # Batch execution shares the ticket's queue. Keep the primary result available for reports.
@@ -228,6 +228,8 @@ def tickets(store, page, size, search, status, reports, *, product_id=None, vers
                                         "detail": detail}
                 else:
                     item["progress"] = snapshots[item["id"]]
+                resume = execution_resume.options(db, item["id"], store.directory)
+                item["resumable"] = bool(resume.get("canResume") and not resume.get("active"))
                 if manage:
                     item["queueOnly"] = item["id"] in targets and item["status"] == "queued"
                     item["stopTarget"] = targets.get(item["id"])

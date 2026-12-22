@@ -222,7 +222,7 @@ export type TicketRow = Pick<
   | "sourceTicketId"
   | "submissionType"
   | "reviewPreflightState"
-> & { kind: Ticket["kind"] | null; smokeOutcome?: "passed" | "failed" | "blocked"; suite: TestSuite | null; requirementQa?: RequirementQa; agentName?: string | null; progress?: StageSnapshot; acceptance?: Acceptance; stopTarget?: string | null; queueOnly?: boolean };
+> & { kind: Ticket["kind"] | null; smokeOutcome?: "passed" | "failed" | "blocked"; suite: TestSuite | null; requirementQa?: RequirementQa; agentName?: string | null; progress?: StageSnapshot; acceptance?: Acceptance; stopTarget?: string | null; queueOnly?: boolean; resumable?: boolean };
 export type Dashboard = {
   counts: Record<string, number>;
   days: { day: string; submitted: number; finished: number }[];

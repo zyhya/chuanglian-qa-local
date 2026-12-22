@@ -97,6 +97,7 @@ async def test_partial_execution_shows_active_batch_progress_before_awaiting_sta
 
     row = list_row(store, tid)
     assert row["status"] == "running" and row["reviewPreflightState"] == "awaiting_start"
+    assert row["resumable"] is False
     assert row["progress"]["stage"] == "测试数据准备"
     assert row["progress"]["summary"] == "已就绪 0/1 条"
     assert row["progress"]["metric"] == {"completed": 0, "total": 1, "unit": "条"}
@@ -111,6 +112,31 @@ async def test_partial_execution_shows_active_batch_progress_before_awaiting_sta
     idle = list_row(store, tid)
     assert idle["status"] == "queued"
     assert idle["progress"]["stage"] == "用例已评审，待开始测试"
+
+
+@pytest.mark.anyio
+async def test_failed_incomplete_partial_batch_keeps_manual_continue_available(platform):
+    _, store = platform
+    project = store.save_entry("projects", {"name": "继续部分批次", "enabled": True})
+    tid = store.create(str(uuid4()), fields(project))["id"]
+    _, lease = store.claim()
+    store.finish(tid, lease, "blocked", {
+        "note": "等待继续测试", "files": [],
+        "reviewPreflight": {"state": "awaiting_start", "revision": "fixture", "checks": []},
+    }, {})
+    definitions = [{"用例编号": code, "用例标题": code} for code in ("A1", "A2")]
+    with transaction(store, True) as db:
+        db.execute(
+            """INSERT INTO case_runs(ticket_id,request_key,mode,status,selection,definitions,outcomes,created,updated,note)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (tid, "partial-failed", "execute", "failed", '["A1","A2"]',
+             json.dumps(definitions, ensure_ascii=False),
+             json.dumps([{"case_id": "A1", "status": "已通过"}], ensure_ascii=False),
+             now() - 1, now(), "已通过 1，待执行 1。"),
+        )
+    row = list_row(store, tid)
+    assert row["status"] == "queued" and row["reviewPreflightState"] == "awaiting_start"
+    assert row["resumable"] is True
 
 
 @pytest.mark.anyio
