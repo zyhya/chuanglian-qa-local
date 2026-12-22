@@ -127,7 +127,7 @@ const historyTicket = computed(() => {
   if (props.space === "team") return props.ticket;
   const logs = currentRuns.value.map(run => ({
     at: run.updated,
-    text: (run.mode === "design" ? "用例设计" : "选定用例执行") + ` #${run.id} · ${run.note}`,
+    text: (run.mode === "design" ? "用例设计" : (run.scopeLabel || "选定用例执行")) + ` #${run.id} · ${run.note}`,
   }));
   return { ...props.ticket, events: [...props.ticket.events, ...logs].sort((a, b) => a.at - b.at) };
 });
@@ -152,7 +152,7 @@ function runSummary(run: Run) {
   if (waiting > 0 && run.status === "running")
     details.push((run.preparationOnly ? "待准备 " : "待回传 ") + waiting);
   return [
-    `${run.preparationOnly ? "数据准备批次" : "用例批次"} #${run.id} · ${states[run.status]} · 共 ${run.caseIds.length} 条`,
+    `${run.scopeLabel ? run.scopeLabel + " · " : ""}${run.preparationOnly ? "数据准备批次" : "用例批次"} #${run.id} · ${states[run.status]} · 共 ${run.caseIds.length} 条`,
     ...details,
   ].join("，");
 }
@@ -759,7 +759,7 @@ onBeforeUnmount(() => {
         <div v-for="r in currentRuns" :key="r.id" class="batch-entry">
           <details class="case-card">
             <summary>
-              第 {{ batchNumbers.get(r.id) ?? r.number }} 批 ·
+              <template v-if="r.scopeLabel">{{ r.scopeLabel }} · </template>第 {{ batchNumbers.get(r.id) ?? r.number }} 批 ·
               {{
                 r.mode === "design"
                   ? "生成用例"

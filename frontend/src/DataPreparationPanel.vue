@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { api } from "./api";
+import { createUuid } from "./uuid";
 import BlockReason from "./BlockReason.vue";
 import { explainBlockReason } from "./blockReasons";
 import type { Ticket, Counts, DataPreparation, DataPreparationRow, DataPreparationState } from "./tickets";
 
 const props = defineProps<{ ticketId: number; scope?: Ticket["preparationScope"]; counts?: Counts; suite?: Ticket["resultSuite"]; summary: DataPreparation; demoRows?: DataPreparationRow[] }>();
+const emit = defineEmits<{ retried: [] }>();
 const drafts = ref<Record<string,string>>({});
 const saved = ref("");
 const saving = ref(false);
+const retrying = ref("");
 const demoKey = (code:string) => "demo-prep:" + props.ticketId + ":" + code;
 function note(row:DataPreparationRow) {
   return props.demoRows ? localStorage.getItem(demoKey(row.code)) || "" : row.supplement || "";
@@ -42,6 +45,29 @@ async function save(row:DataPreparationRow) {
     saved.value = row.code;
   } catch (e) { window.alert((e as Error).message); }
   finally { saving.value = false; }
+}
+async function retry(row: DataPreparationRow) {
+  if (retrying.value) return;
+  if (!window.confirm("仅重新准备并执行 " + row.code + "，不会重跑其他已完成的用例。继续吗？")) return;
+  retrying.value = row.code;
+  saved.value = "";
+  try {
+    if (props.demoRows) {
+      row.state = "ready";
+      row.reason = "示例：单独补跑完成，同模块其他用例结果保持不变。";
+      feedback.value = row.code + " 已单独补跑完成。";
+    } else {
+      await api("tickets/" + props.ticketId + "/data-preparation/" + encodeURIComponent(row.code) + "/retry",
+        "POST", {requestId: createUuid()});
+      feedback.value = row.code + " 已提交单独补跑，仅处理这一条用例。";
+      emit("retried");
+    }
+    refresh.value++;
+  } catch (e) {
+    feedback.value = (e as Error).message;
+  } finally {
+    retrying.value = "";
+  }
 }
 const selected = ref<string[]>([]);
 const bulk = ref("");
@@ -192,6 +218,10 @@ watch([show, state, page, refresh, () => props.ticketId, () => props.summary.blo
           <code>{{ row.code }}</code> {{ row.title }}
           <BlockReason v-if="row.state === 'blocked'" class="data-block-note" :explanation="explainBlockReason(row.reason)" show-original />
           <p v-else-if="row.reason" class="muted">{{ row.reason }}</p>
+          <button v-if="row.state === 'blocked'" type="button" class="btn small"
+            :disabled="retrying === row.code || saving" :aria-label="'单独重试 ' + row.code" @click="retry(row)">
+            {{ retrying === row.code ? "提交中…" : "单独重试此条" }}
+          </button>
           <details v-if="row.state === 'blocked'" class="supplement" @toggle="drafts[row.code] ??= note(row)">
             <summary>{{ note(row) ? '查看或修改补充资料' : '补充资料' }}</summary>
             <p>填写样本条件、操作入口或资料链接。请勿提交密码、令牌或个人信息。</p>
@@ -228,4 +258,5 @@ watch([show, state, page, refresh, () => props.ticketId, () => props.summary.blo
 .data-preparation li { padding: 10px 0; border-bottom: 1px solid var(--line); }
 .data-preparation li p { margin: 4px 0 0; }
 .data-block-note { margin-top: 4px; color: var(--secondary); }
+.data-preparation li > .btn { margin-top: 8px; }
 </style>

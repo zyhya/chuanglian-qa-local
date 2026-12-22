@@ -140,7 +140,7 @@ function href(k: TicketSection) {
         <DataBudgetPanel v-if="(section === 'details' || section === 'cases' || personal?.fromInbox) && (space !== 'demo' || !!ticket.dataPreparation)"
           :ticket-id="ticket.id" :demo="space === 'demo'" :read-only="personal?.questionsOnly" />
         <DataPreparationPanel v-if="ticket.dataPreparation && (section === 'details' || section === 'cases' || personal?.fromInbox)"
-          :ticket-id="ticket.id" :scope="ticket.preparationScope" :suite="ticket.resultSuite" :counts="ticket.result?.counts" :summary="ticket.dataPreparation" :demo-rows="ticket.demoDataPreparation" />
+          :ticket-id="ticket.id" :scope="ticket.preparationScope" :suite="ticket.resultSuite" :counts="ticket.result?.counts" :summary="ticket.dataPreparation" :demo-rows="ticket.demoDataPreparation" @retried="$emit('refreshTicket')" />
         <IssueTracking v-if="section === 'defects'" :personal="!!personal" :read-only="personal?.questionsOnly"
           :runs-href="href('runs')" :catalog="catalog" :ticket="ticket" :space="space"
           :revision="[revisions.runs,revisions.cases,revisions.activity].join('/')"

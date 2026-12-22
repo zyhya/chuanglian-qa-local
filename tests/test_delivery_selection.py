@@ -133,6 +133,60 @@ def test_ocr_text_replaces_private_placeholder_without_sending_image(monkeypatch
 
 
 @pytest.mark.anyio
+async def test_module_batches_split_by_feature_and_cap_size(platform, monkeypatch):
+    _, store = platform
+    monkeypatch.setenv("CHUANGLIAN_DATA_MODULE_SIZE", "1")
+    tid = _ticket(store, [
+        _row("A001", "第一项", "成功"), _row("B001", "第二项", "成功"),
+        _row("C001", "第三项", "成功", module="模块二"),
+    ])
+    with quality.transaction(store, True) as db:
+        db.execute("UPDATE qa_ticket_functions SET feature_point='模块二' WHERE ticket=? AND feature_id='F2'", (tid,))
+        db.execute("UPDATE qa_ticket_functions SET feature_point='模块一' WHERE ticket=? AND feature_id='F1'", (tid,))
+        db.execute("DELETE FROM qa_ticket_case_functions WHERE ticket=? AND code='C001'", (tid,))
+        ticket_functions.link_case(db, tid, "C001", "F2", "manual")
+        groups = delivery_selection.module_batches(db, tid, {"cases": [
+            {"code": "A001", "featureIds": ["F1"], "module": "模块一"},
+            {"code": "B001", "featureIds": ["F1"], "module": "模块一"},
+            {"code": "C001", "featureIds": ["F2"], "module": "模块二"},
+        ]})
+    assert [(group["label"], group["codes"]) for group in groups] == [
+        ("模块一（1/2）", ["A001"]),
+        ("模块一（2/2）", ["B001"]),
+        ("模块二", ["C001"]),
+    ]
+
+
+@pytest.mark.anyio
+async def test_blocked_preparation_case_can_retry_alone(platform, monkeypatch):
+    from backend import data_preparation, preflight
+
+    _, store = platform
+    tid = _ticket(store, [_row("A001", "已就绪", "成功"), _row("B001", "数据阻塞", "成功")])
+    _awaiting_start(store, tid)
+    with quality.transaction(store, True) as db:
+        for code, title, state, reason in (
+            ("A001", "已就绪", "ready", ""), ("B001", "数据阻塞", "blocked", "缺少专用测试样本"),
+        ):
+            db.execute(
+                """INSERT INTO qa_data_preparation(ticket,attempt,code,title,state,reason,lease,recorded)
+                   VALUES(?, 't1', ?, ?, ?, ?, 'old', 1)""", (tid, code, title, state, reason),
+            )
+    monkeypatch.setattr(preflight, "require", lambda *args: "fixture-proof")
+    result = data_preparation.retry_blocked(store, tid, "B001", "retry-request-1", "admin")
+    assert result["caseIds"] == ["B001"]
+    assert "单独补跑" in result["scopeLabel"]
+    again = data_preparation.retry_blocked(store, tid, "B001", "retry-request-1", "admin")
+    assert again["id"] == result["id"]
+    with quality.transaction(store) as db:
+        run = db.execute("SELECT * FROM case_runs WHERE id=?", (result["id"],)).fetchone()
+        assert json.loads(run["selection"]) == ["B001"]
+        assert db.execute("SELECT 1 FROM qa_run_preflight WHERE run=?", (result["id"],)).fetchone()
+    with pytest.raises(ValueError, match="不是数据准备阻塞"):
+        data_preparation.retry_blocked(store, tid, "A001", "retry-request-2", "admin")
+
+
+@pytest.mark.anyio
 async def test_empty_model_output_has_actionable_error(monkeypatch):
     calls = 0
 

@@ -789,6 +789,20 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
+    @account_api.post("/tickets/{ticket_id}/data-preparation/{code}/retry", status_code=202,
+                      dependencies=[Depends(same_origin), Depends(ticket_member)])
+    def retry_blocked_preparation(ticket_id: int, code: str, body: RetryRequest, request: Request,
+                                  user=Depends(require_user)):
+        try:
+            return data_preparation.retry_blocked(
+                request.app.state.store, ticket_id, code, body.requestId,
+                user.get("displayName") or user.get("username") or "QA",
+            )
+        except KeyError:
+            raise HTTPException(404, "用例不存在") from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+
     @account_api.get("/tickets/{ticket_id}/data-preparation", dependencies=[Depends(ticket_member)])
     def prepared_ticket_data(ticket_id: int, request: Request, state: Literal["preparing", "ready", "blocked"] = "blocked",
                              page: Annotated[int, Query(ge=1)] = 1, size: Annotated[int, Query(ge=1, le=30)] = 12):

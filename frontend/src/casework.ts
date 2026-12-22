@@ -79,6 +79,7 @@ export function manualPassNote(c: Case) {
 export type Run = {
   id: number;
   number?: number;
+  scopeLabel?: string;
   mode: "design" | "execute";
   preparationOnly?: boolean;
   caseIds: string[];

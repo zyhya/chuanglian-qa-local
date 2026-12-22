@@ -6,10 +6,12 @@ import asyncio
 import io
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
 import sys
+from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
@@ -51,9 +53,12 @@ def setup(db):
             finished INTEGER,
             confirmed_by TEXT,
             confirmed INTEGER,
-            run INTEGER
+            run INTEGER,
+            runs TEXT NOT NULL DEFAULT '[]'
         )
     """)
+    if "runs" not in {row[1] for row in db.execute("PRAGMA table_info(qa_delivery_selections)")}:
+        db.execute("ALTER TABLE qa_delivery_selections ADD COLUMN runs TEXT NOT NULL DEFAULT '[]'")
     db.execute("CREATE INDEX IF NOT EXISTS qa_delivery_selection_ticket ON qa_delivery_selections(ticket,id)")
 
 
@@ -374,6 +379,7 @@ def view(row):
         "confirmedBy": row["confirmed_by"],
         "confirmed": row["confirmed"],
         "run": row["run"],
+        "runs": json.loads(row["runs"] or "[]") if "runs" in row.keys() else [],
     }
 
 
@@ -694,12 +700,59 @@ def get(db, tid, sid):
     return view(row)
 
 
+def module_batches(db, tid, result):
+    """Group selected cases by reviewed function point and cap each submission size."""
+    try:
+        size = int(os.getenv("CHUANGLIAN_DATA_MODULE_SIZE", "12"))
+    except ValueError:
+        size = 12
+    size = max(1, min(100, size))
+    functions = {
+        row["feature_id"]: row["feature_point"]
+        for row in db.execute(
+            "SELECT feature_id,feature_point FROM qa_ticket_functions WHERE ticket=? ORDER BY sort_order,feature_id",
+            (tid,),
+        )
+    }
+    links = defaultdict(list)
+    for row in db.execute(
+        "SELECT code,feature_id FROM qa_ticket_case_functions WHERE ticket=? ORDER BY feature_id,code", (tid,)
+    ):
+        if row["feature_id"] in functions:
+            links[row["code"]].append(row["feature_id"])
+    buckets = {}
+    order = []
+    for case in result.get("cases", []):
+        code = str(case["code"])
+        linked = [feature for feature in case.get("featureIds", []) if feature in functions] or links.get(code, [])
+        if linked:
+            key = linked[0]
+            label = functions[key]
+        else:
+            module = str(case.get("module") or "其他用例").split("-", 1)[0].strip() or "其他用例"
+            key = "module:" + module
+            label = module
+        if key not in buckets:
+            buckets[key] = {"key": key, "label": label, "codes": []}
+            order.append(key)
+        buckets[key]["codes"].append(code)
+    batches = []
+    for key in order:
+        group = buckets[key]
+        chunks = [group["codes"][start:start + size] for start in range(0, len(group["codes"]), size)]
+        for index, codes in enumerate(chunks, 1):
+            label = group["label"] if len(chunks) == 1 else f"{group['label']}（{index}/{len(chunks)}）"
+            batches.append({"key": key, "label": label, "codes": codes})
+    return batches
+
+
 def confirm(store, db, tid, sid, actor):
     row = db.execute("SELECT * FROM qa_delivery_selections WHERE id=? AND ticket=?", (sid, tid)).fetchone()
     if not row:
         raise KeyError(sid)
     if row["state"] == "confirmed" and row["run"]:
-        return {"run": row["run"], "cases": json.loads(row["result"])["cases"], "alreadyConfirmed": True}
+        batches = json.loads(row["runs"] or "[]") if "runs" in row.keys() else []
+        return {"run": row["run"], "runs": batches, "cases": json.loads(row["result"])["cases"], "alreadyConfirmed": True}
     if row["state"] != "ready":
         raise ValueError("提测清单尚未分析完成或分析失败，请稍后重试。")
     ticket = q.ticket_row(db, tid)
@@ -730,18 +783,26 @@ def confirm(store, db, tid, sid, actor):
         raise ValueError("选测用例已发生变化，请重新分析。")
     q.gate(db, tid, definitions)
     stamp = q.stamp()
-    run = db.execute(
-        """INSERT INTO case_runs(ticket_id,request_key,mode,selection,definitions,created,updated)
-           VALUES(?,?,?,?,?,?,?) RETURNING *""",
-        (tid, row["request_key"], "execute", q.encode(codes), q.encode(definitions), stamp, stamp),
-    ).fetchone()
-    db.execute("INSERT INTO qa_run_preflight VALUES(?,?)", (run["id"], proof))
+    by_code = {item["用例编号"]: item for item in definitions}
+    batches = module_batches(db, tid, result)
+    created = []
+    for index, group in enumerate(batches, 1):
+        selected_definitions = [by_code[code] for code in group["codes"]]
+        run = db.execute(
+            """INSERT INTO case_runs(ticket_id,request_key,mode,selection,definitions,created,updated,
+                                      scope_key,scope_label)
+               VALUES(?,?,?,?,?,?,?,?,?) RETURNING id""",
+            (tid, f"{row['request_key']}:module:{index}", "execute", q.encode(group["codes"]),
+             q.encode(selected_definitions), stamp + index, stamp + index, group["key"], group["label"]),
+        ).fetchone()
+        db.execute("INSERT INTO qa_run_preflight VALUES(?,?)", (run["id"], proof))
+        created.append({"run": run["id"], "label": group["label"], "caseIds": group["codes"]})
     db.execute(
-        """UPDATE qa_delivery_selections SET state='confirmed',confirmed_by=?,confirmed=?,run=? WHERE id=?""",
-        (str(actor), stamp, run["id"], sid),
+        """UPDATE qa_delivery_selections SET state='confirmed',confirmed_by=?,confirmed=?,run=?,runs=? WHERE id=?""",
+        (str(actor), stamp, created[0]["run"], q.encode(created), sid),
     )
     db.execute(
         "UPDATE tickets SET events=json_insert(events,'$[#]',json(?)) WHERE id=?",
-        (q.encode({"at": stamp, "text": f"按提测清单选测：{actor} 确认执行 {len(codes)} 条关联用例"}), tid),
+        (q.encode({"at": stamp, "text": f"按提测清单选测：{actor} 确认执行 {len(codes)} 条关联用例，分为 {len(created)} 个功能模块批次"}), tid),
     )
-    return {"run": run["id"], "cases": codes, "alreadyConfirmed": False}
+    return {"run": created[0]["run"], "runs": created, "cases": codes, "alreadyConfirmed": False}

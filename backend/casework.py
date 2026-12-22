@@ -37,6 +37,7 @@ def setup(db):
             created INTEGER NOT NULL, updated INTEGER NOT NULL, lease TEXT, heartbeat INTEGER,
             note TEXT NOT NULL DEFAULT '', outcomes TEXT NOT NULL DEFAULT '[]',
             resume_after_review INTEGER NOT NULL DEFAULT 0,
+            scope_key TEXT NOT NULL DEFAULT '', scope_label TEXT NOT NULL DEFAULT '',
             UNIQUE(ticket_id,request_key)
         );
         CREATE INDEX IF NOT EXISTS case_runs_queue ON case_runs(status,id);
@@ -59,6 +60,11 @@ def setup(db):
         db.execute("ALTER TABLE case_runs ADD COLUMN resume_after_review INTEGER NOT NULL DEFAULT 0")
     if "planned_count" not in {row[1] for row in db.execute("PRAGMA table_info(primary_case_activity)")}:
         db.execute("ALTER TABLE primary_case_activity ADD COLUMN planned_count INTEGER")
+    run_columns = {row[1] for row in db.execute("PRAGMA table_info(case_runs)")}
+    if "scope_key" not in run_columns:
+        db.execute("ALTER TABLE case_runs ADD COLUMN scope_key TEXT NOT NULL DEFAULT ''")
+    if "scope_label" not in run_columns:
+        db.execute("ALTER TABLE case_runs ADD COLUMN scope_label TEXT NOT NULL DEFAULT ''")
     defects.setup(db)
     quality.setup(db)
 
@@ -91,6 +97,8 @@ def batch_summary(row, number=None):
     }
     if number is not None:
         result["number"] = number
+    if "scope_label" in row.keys() and row["scope_label"]:
+        result["scopeLabel"] = row["scope_label"]
     return result
 
 
@@ -131,7 +139,7 @@ def activity(db, ticket_id):
     runs = [
         batch_summary(r, numbers.get(r["id"]))
         for r in db.execute(
-            """SELECT id,request_key,mode,status,selection,outcomes,created,updated,note FROM case_runs
+            """SELECT id,request_key,mode,status,selection,outcomes,created,updated,note,scope_label FROM case_runs
            WHERE ticket_id=? AND status IN ('queued','running') AND id NOT IN (SELECT run FROM qa_targets) ORDER BY id DESC""",
             (ticket_id,),
         )
