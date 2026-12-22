@@ -129,8 +129,14 @@ def test_resume_keeps_only_completed_bindings_and_preserves_prior_evidence(tmp_p
     batch, manifest, scope, rows = setup_batch(old, "smoke", [(10, "web")], rows=rows)
     bind(batch, manifest, scope, rows, [("C1", 10, "original", "original")])
     manifest["suite"] = "smoke"
-    manifest["cases"] += [{"case_id": "C2", "executor": "codex-computer-use"}]
+    manifest["cases"] += [
+        {"case_id": "C2", "executor": "codex-computer-use"},
+        {"case_id": "C3", "executor": "codex-computer-use"},
+    ]
     test_data.write_json(batch / "execution_manifest.json", manifest)
+    test_data.write_json(batch / "execution_result.json", manifest | {"cases": rows + [
+        {"case_id": "C3", "status": "阻塞", "reason": "权限不足，未执行"},
+    ]})
     registered = test_data.read_json(batch, test_data.REGISTER)
     registered["bindings"].append({"case_id": "C2", "key": "course", "environment_id": 10, "record_id": "candidate"})
     test_data.write_json(batch / test_data.REGISTER, registered)
@@ -139,9 +145,10 @@ def test_resume_keeps_only_completed_bindings_and_preserves_prior_evidence(tmp_p
     saved = execution_resume.restore_reports(old, new, "qa-1", "regression", None, [])
     copied = new / "reports/qa-1/smoke"
     assert saved["smoke"]["remaining"] == ["C2"]
-    assert {r["record_id"] for r in test_data.read_json(copied, test_data.REGISTER)["bindings"]} == {"original"}
+    assert [row["case_id"] for row in saved["smoke"]["completed"]] == ["C1", "C3"]
+    assert {r["record_id"] for r in test_data.read_json(copied, test_data.REGISTER)["bindings"]} == {"original", "candidate"}
     assert {r["record_id"] for r in test_data.read_json(copied, "previous_test_data_register.json")["bindings"]} == {"candidate"}
-    assert (batch / test_data.REGISTER).read_bytes() != (copied / test_data.REGISTER).read_bytes()
+    assert (batch / test_data.REGISTER).read_bytes() == (copied / test_data.REGISTER).read_bytes()
 
 
 def test_legacy_digest_is_compatible_and_plan_changes_require_review():

@@ -724,15 +724,25 @@ async def prepare(root, job, lease, store, scope, batch, manifest, definitions, 
     if not cases:
         return [], {}
     all_cases = cases
+    existing_ready = {}
+    existing_register = test_data.read_json(batch, test_data.REGISTER)
+    if test_data.matching(existing_register, manifest["project_id"], manifest["run_id"], scope):
+        existing_ready, _ = test_data.readiness(batch, manifest, scope, cases.keys())
+        cases = {code: title for code, title in cases.items() if code not in existing_ready}
+    if not cases:
+        check()
+        publish(store, job, lease, all_cases, existing_ready, {})
+        return [], existing_ready
     with quality.transaction(store) as db:
         sources = reusable_preparation(db, store.directory, job, scope, definitions)
+    sources = {code: value for code, value in sources.items() if code not in existing_ready}
     with quality.transaction(store) as db:
         api_selected = api_data_library.select_capabilities(
-            db, job, scope, {code: scope["plans"][code] for code in all_cases if code not in sources})
-    explicit_missing = {code for code in all_cases if code not in sources and code not in api_selected
+            db, job, scope, {code: scope["plans"][code] for code in cases if code not in sources})
+    explicit_missing = {code for code in cases if code not in sources and code not in api_selected
                         and any(i.get("api_capability") for i in scope["plans"][code])}
     if api_selected or explicit_missing:
-        publish(store, job, lease, {code: all_cases[code] for code in set(api_selected) | explicit_missing})
+        publish(store, job, lease, {code: cases[code] for code in set(api_selected) | explicit_missing})
     api_bindings = await api_data_library.prepare_selected(
         store, job, scope, api_selected, root, batch, manifest, check) if api_selected else []
     for code in explicit_missing:
@@ -740,7 +750,7 @@ async def prepare(root, job, lease, store, scope, batch, manifest, definitions, 
             for eid in test_data.targets(item, scope["environments"]):
                 api_bindings.append(dict(case_id=code, key=item["key"], environment_id=eid, status="blocked",
                     reason="指定的接口能力未审核、环境不匹配或同条用例的其他数据项缺少能力，请核对配置。"))
-    cases = {code: title for code, title in all_cases.items()
+    cases = {code: title for code, title in cases.items()
              if code not in sources and code not in api_selected and code not in explicit_missing}
     defer_missing = bool(sources and cases and deferred is not None)
     if cases and not defer_missing:
@@ -749,7 +759,10 @@ async def prepare(root, job, lease, store, scope, batch, manifest, definitions, 
     project, run = manifest["project_id"], manifest["run_id"]
     same_batch = test_data.matching(data, project, run, scope)
     saved = data["bindings"] if same_batch else []
-    saved = [r for r in saved if isinstance(r, dict) and r.get("case_id") not in all_cases]
+    saved = [
+        r for r in saved if isinstance(r, dict)
+        and (r.get("case_id") not in all_cases or r.get("case_id") in existing_ready)
+    ]
     legacy = data.get("legacy_plans") if same_batch else None
     reused = copy_preparation(batch, sources)
     test_data.write_json(batch / test_data.REGISTER, test_data.register(project, run, scope, saved + reused + api_bindings, legacy))
@@ -770,7 +783,7 @@ async def prepare(root, job, lease, store, scope, batch, manifest, definitions, 
                  "reason": "本条需准备或更新数据，将在后续批次接续。"}
                 for code in cases
             ] + [{"case_id": code, "status": "阻塞", "reason": reason, "data_blocked": True}
-                 for code, reason in api_blocked.items()], ready | api_ready
+                 for code, reason in api_blocked.items()], ready | api_ready | existing_ready
     if not cases:
         check()
         ready, blocked = test_data.readiness(batch, manifest, scope, all_cases)

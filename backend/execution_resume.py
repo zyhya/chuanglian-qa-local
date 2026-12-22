@@ -478,7 +478,7 @@ def restore_reports(previous, root, project, suite, selection, saved, *, smoke_r
         candidates.update(retained)
         write_results(copy, project, folder.name, list(candidates.values()), result)
         result = casefiles.scoped_results(root, manifest, partial=True) or {}
-        keep = ("已通过",) if smoke_retry else ("已通过", "未通过")
+        keep = ("已通过",) if smoke_retry else ("已通过", "未通过", "阻塞")
         completed = [r for r in result.get("rows", []) if r["status"] in keep]
         finished = {r["case_id"] for r in completed}
         if not retained.keys() <= finished:
@@ -499,9 +499,9 @@ def restore_reports(previous, root, project, suite, selection, saved, *, smoke_r
             test_data.write_json(copy / "previous_test_data_register.json", registered | {
                 "bindings": [r for r in rows if r.get("case_id") in remaining],
             })
-            test_data.write_json(copy / test_data.REGISTER, registered | {
-                "bindings": [r for r in rows if r.get("case_id") in finished],
-            })
+            # Keep verified bindings for pending cases in the working register so a
+            # continuation can resume execution without preparing their data again.
+            test_data.write_json(copy / test_data.REGISTER, registered)
         if smoke_retry:
             for item in ("case_progress.json", "report.html", "summary.json", "case_reconciliation.json", "evidence.zip"):
                 (copy / item).unlink(missing_ok=True)
