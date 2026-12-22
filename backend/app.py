@@ -313,6 +313,13 @@ class CaseRunRequest(RetryRequest):
     ] = []
 
 
+class PreparationRetryRequest(RetryRequest):
+    codes: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=256)]],
+        Field(min_length=1, max_length=1000),
+    ]
+
+
 def same_origin(request: Request):
     origin = request.headers.get("origin")
     if (
@@ -798,6 +805,21 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
                 request.app.state.store, ticket_id, code, body.requestId,
                 user.get("displayName") or user.get("username") or "QA",
             )
+        except KeyError:
+            raise HTTPException(404, "用例不存在") from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+
+    @account_api.post("/tickets/{ticket_id}/data-preparation/retry", status_code=202,
+                      dependencies=[Depends(same_origin), Depends(ticket_member)])
+    def retry_blocked_preparations(ticket_id: int, body: PreparationRetryRequest, request: Request,
+                                   user=Depends(require_user)):
+        try:
+            runs = data_preparation.retry_blocked_many(
+                request.app.state.store, ticket_id, body.codes, body.requestId,
+                user.get("displayName") or user.get("username") or "QA",
+            )
+            return {"runs": runs, "count": len(runs)}
         except KeyError:
             raise HTTPException(404, "用例不存在") from None
         except ValueError as exc:

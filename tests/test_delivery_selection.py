@@ -187,6 +187,35 @@ async def test_blocked_preparation_case_can_retry_alone(platform, monkeypatch):
 
 
 @pytest.mark.anyio
+async def test_selected_blocked_preparations_create_independent_runs(platform, monkeypatch):
+    from backend import data_preparation, preflight
+
+    _, store = platform
+    tid = _ticket(store, [
+        _row("A001", "已就绪", "成功"), _row("B001", "数据阻塞一", "成功"),
+        _row("C001", "数据阻塞二", "成功"),
+    ])
+    _awaiting_start(store, tid)
+    with quality.transaction(store, True) as db:
+        for code, title, state in (("A001", "已就绪", "ready"), ("B001", "数据阻塞一", "blocked"),
+                                   ("C001", "数据阻塞二", "blocked")):
+            db.execute(
+                """INSERT INTO qa_data_preparation(ticket,attempt,code,title,state,reason,lease,recorded)
+                   VALUES(?, 't1', ?, ?, ?, '缺少样本', 'old', 1)""", (tid, code, title, state),
+            )
+    monkeypatch.setattr(preflight, "require", lambda *args: "fixture-proof")
+    runs = data_preparation.retry_blocked_many(store, tid, ["B001", "C001"], "bulk-request-1", "admin")
+    assert len(runs) == 2
+    assert [run["caseIds"] for run in runs] == [["B001"], ["C001"]]
+    assert len({run["id"] for run in runs}) == 2
+    assert all("单独补跑" in run["scopeLabel"] for run in runs)
+    repeated = data_preparation.retry_blocked_many(store, tid, ["B001", "C001"], "bulk-request-1", "admin")
+    assert [run["id"] for run in repeated] == [run["id"] for run in runs]
+    with pytest.raises(ValueError, match="不是数据准备阻塞"):
+        data_preparation.retry_blocked_many(store, tid, ["A001"], "bulk-request-2", "admin")
+
+
+@pytest.mark.anyio
 async def test_empty_model_output_has_actionable_error(monkeypatch):
     calls = 0
 

@@ -209,61 +209,87 @@ def supplement(db, tid, code, note):
 
 
 def retry_blocked(store, tid, code, request_id, actor):
-    """Queue one blocked case without rerunning ready cases from its module."""
+    return retry_blocked_many(store, tid, [code], request_id, actor)[0]
+
+
+def retry_blocked_many(store, tid, codes, request_id, actor):
+    """Queue selected blocked cases independently without rerunning ready cases."""
     from . import casework, preflight
 
-    request_key = "data-retry:" + str(request_id)
+    codes = list(dict.fromkeys(str(code) for code in codes))
+    if not 1 <= len(codes) <= 1000:
+        raise ValueError("请选择 1 至 1000 条阻塞用例")
+    keys = {code: f"data-retry:{request_id}:{code}" for code in codes}
     with quality.transaction(store, True) as db:
         ticket = quality.ticket_row(db, tid)
-        previous = db.execute(
-            "SELECT * FROM case_runs WHERE ticket_id=? AND request_key=?", (tid, request_key)
-        ).fetchone()
+        previous = {
+            row["request_key"]: row for row in db.execute(
+                """SELECT * FROM case_runs WHERE ticket_id=? AND request_key IN (SELECT value FROM json_each(?))""",
+                (tid, json.dumps(list(keys.values()))),
+            )
+        }
         if previous:
-            if previous["mode"] != "execute" or json.loads(previous["selection"]) != [code]:
+            if len(previous) != len(codes) or any(
+                row["mode"] != "execute" or json.loads(row["selection"]) != [code]
+                for code, row in ((code, previous.get(keys[code])) for code in codes)
+                if row is not None
+            ):
                 raise ValueError("本次请求标识已用于其他执行范围")
-            return casework.batch_summary(previous, casework.batch_number(db, tid, previous["id"]))
+            return [
+                casework.batch_summary(previous[keys[code]], casework.batch_number(db, tid, previous[keys[code]]["id"]))
+                for code in codes
+            ]
         blocked = {
             row[0] for row in db.execute(f"SELECT code FROM ({DATA_ROWS}) WHERE state='blocked'",
                                          (tid, quality.primary_ref(db, tid)))
         }
-        if code not in blocked:
-            raise ValueError("该用例当前不是数据准备阻塞项，请刷新核对")
+        invalid = [code for code in codes if code not in blocked]
+        if invalid:
+            raise ValueError("以下用例当前不是数据准备阻塞项，请刷新核对：" + "、".join(invalid[:10]))
         if db.execute("SELECT 1 FROM case_runs WHERE ticket_id=? AND status IN ('queued','running') LIMIT 1", (tid,)).fetchone():
             raise ValueError("本单仍有任务运行或排队，请等待结束后再单独重试")
         if ticket["status"] in ("queued", "running"):
             raise ValueError("本单正在执行，请等待结束后再单独重试")
-        row = db.execute(
-            "SELECT definition FROM ticket_cases WHERE ticket_id=? AND code=?", (tid, code)
-        ).fetchone()
-        if not row:
-            raise KeyError(code)
-        definition = json.loads(row["definition"])
-        quality.gate(db, tid, [definition])
+        definitions = {}
+        for code in codes:
+            row = db.execute(
+                "SELECT definition FROM ticket_cases WHERE ticket_id=? AND code=?", (tid, code)
+            ).fetchone()
+            if not row:
+                raise KeyError(code)
+            definitions[code] = json.loads(row["definition"])
+        quality.gate(db, tid, definitions.values())
         payload = json.loads(ticket["payload"])
         proof = preflight.require(
             db, payload["projectId"], payload["productId"], payload["environmentIds"], payload["agentId"]
         )
-        feature = db.execute("""
-            SELECT f.feature_id,f.feature_point FROM qa_ticket_case_functions l
-            JOIN qa_ticket_functions f ON f.ticket=l.ticket AND f.feature_id=l.feature_id
-            WHERE l.ticket=? AND l.code=? ORDER BY f.sort_order,f.feature_id LIMIT 1
-        """, (tid, code)).fetchone()
-        scope_key = feature["feature_id"] if feature else "retry"
-        scope_label = (feature["feature_point"] if feature else "数据准备") + " · 单独补跑"
         stamp = quality.stamp()
-        run = db.execute(
-            """INSERT INTO case_runs(ticket_id,request_key,mode,selection,definitions,created,updated,
-                                      scope_key,scope_label)
-               VALUES(?,?,?,?,?,?,?,?,?) RETURNING *""",
-            (tid, request_key, "execute", json.dumps([code]), json.dumps([definition], ensure_ascii=False),
-             stamp, stamp, scope_key, scope_label),
-        ).fetchone()
-        db.execute("INSERT INTO qa_run_preflight VALUES(?,?)", (run["id"], proof))
+        created = []
+        for index, code in enumerate(codes):
+            feature = db.execute("""
+                SELECT f.feature_id,f.feature_point FROM qa_ticket_case_functions l
+                JOIN qa_ticket_functions f ON f.ticket=l.ticket AND f.feature_id=l.feature_id
+                WHERE l.ticket=? AND l.code=? ORDER BY f.sort_order,f.feature_id LIMIT 1
+            """, (tid, code)).fetchone()
+            scope_key = feature["feature_id"] if feature else "retry"
+            scope_label = (feature["feature_point"] if feature else "数据准备") + " · 单独补跑"
+            run = db.execute(
+                """INSERT INTO case_runs(ticket_id,request_key,mode,selection,definitions,created,updated,
+                                          scope_key,scope_label)
+                   VALUES(?,?,?,?,?,?,?,?,?) RETURNING *""",
+                (tid, keys[code], "execute", json.dumps([code]),
+                 json.dumps([definitions[code]], ensure_ascii=False), stamp + index, stamp + index,
+                 scope_key, scope_label),
+            ).fetchone()
+            db.execute("INSERT INTO qa_run_preflight VALUES(?,?)", (run["id"], proof))
+            created.append(run)
         db.execute(
             "UPDATE tickets SET events=json_insert(events,'$[#]',json(?)) WHERE id=?",
-            (quality.encode({"at": stamp, "text": f"{actor} 发起数据准备阻塞用例 {code} 单独补跑"}), tid),
+            (quality.encode({"at": stamp, "text": f"{actor} 发起 {len(codes)} 条数据准备阻塞用例单独补跑：" + "、".join(codes[:8]) + (" 等" if len(codes) > 8 else "")}), tid),
         )
-        return casework.batch_summary(run, casework.batch_number(db, tid, run["id"]))
+        return [
+            casework.batch_summary(run, casework.batch_number(db, tid, run["id"])) for run in created
+        ]
 
 
 def after_results(db, tid, scopes):

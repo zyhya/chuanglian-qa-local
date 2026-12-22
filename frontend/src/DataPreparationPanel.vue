@@ -69,6 +69,32 @@ async function retry(row: DataPreparationRow) {
     retrying.value = "";
   }
 }
+async function retrySelected() {
+  const codes = [...new Set(selected.value)];
+  if (!codes.length || retrying.value) return;
+  if (!window.confirm("分别为选中的 " + codes.length + " 条阻塞用例创建补跑批次？每条独立执行，不会重跑其他已就绪或已完成用例。")) return;
+  retrying.value = "__bulk__";
+  saved.value = "";
+  try {
+    if (props.demoRows) {
+      for (const row of rows.value) if (codes.includes(row.code)) {
+        row.state = "ready";
+        row.reason = "示例：单独补跑完成，其他用例结果保持不变。";
+      }
+    } else {
+      await api("tickets/" + props.ticketId + "/data-preparation/retry", "POST",
+        {requestId: createUuid(), codes});
+      emit("retried");
+    }
+    feedback.value = "已为 " + codes.length + " 条阻塞用例分别提交单独补跑。";
+    selected.value = [];
+    refresh.value++;
+  } catch (e) {
+    feedback.value = (e as Error).message;
+  } finally {
+    retrying.value = "";
+  }
+}
 const selected = ref<string[]>([]);
 const bulk = ref("");
 const perCode = ref(false);
@@ -213,13 +239,18 @@ watch([show, state, page, refresh, () => props.ticketId, () => props.summary.blo
       <p v-else-if="loading" class="muted" role="status">正在读取数据准备情况…</p>
       <p v-else-if="!rows.length" class="muted">当前状态暂无用例。</p>
       <ul v-else>
+        <li v-if="state === 'blocked' && !perCode" class="retry-selection">
+          <button type="button" class="btn small primary" :disabled="!selected.length || Boolean(retrying)"
+            @click="retrySelected">批量单独重试（{{ selected.length }}）</button>
+          <span class="muted">每条创建独立的补跑批次，不会重跑同模块其他用例。</span>
+        </li>
         <li v-for="row in rows" :key="row.code">
           <input v-if="row.state==='blocked' && !perCode" type="checkbox" v-model="selected" :value="row.code" :aria-label="'选择 '+row.code">
           <code>{{ row.code }}</code> {{ row.title }}
           <BlockReason v-if="row.state === 'blocked'" class="data-block-note" :explanation="explainBlockReason(row.reason)" show-original />
           <p v-else-if="row.reason" class="muted">{{ row.reason }}</p>
           <button v-if="row.state === 'blocked'" type="button" class="btn small"
-            :disabled="retrying === row.code || saving" :aria-label="'单独重试 ' + row.code" @click="retry(row)">
+            :disabled="Boolean(retrying) || saving" :aria-label="'单独重试 ' + row.code" @click="retry(row)">
             {{ retrying === row.code ? "提交中…" : "单独重试此条" }}
           </button>
           <details v-if="row.state === 'blocked'" class="supplement" @toggle="drafts[row.code] ??= note(row)">
@@ -259,4 +290,6 @@ watch([show, state, page, refresh, () => props.ticketId, () => props.summary.blo
 .data-preparation li p { margin: 4px 0 0; }
 .data-block-note { margin-top: 4px; color: var(--secondary); }
 .data-preparation li > .btn { margin-top: 8px; }
+.retry-selection { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; }
+.retry-selection .btn { margin-top:0; }
 </style>
