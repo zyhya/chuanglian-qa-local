@@ -39,3 +39,17 @@ export function isSmoke(definition?: Definition) {
   const text = Array.isArray(raw) ? raw.map(String).join("\n") : String(raw ?? "");
   return text.startsWith("【冒烟】");
 }
+
+export function caseSearchText(code: string, definition?: Definition) {
+  const flatten = (value: unknown): string => {
+    if (value == null) return "";
+    if (Array.isArray(value)) return value.map(flatten).filter(Boolean).join(" ");
+    if (typeof value === "object") return Object.values(value).map(flatten).filter(Boolean).join(" ");
+    return String(value);
+  };
+  return [code, definition?.["用例标题"], definition?.["操作步骤"], definition?.["预期结果"]]
+    .map(flatten)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}

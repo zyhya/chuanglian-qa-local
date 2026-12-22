@@ -5,7 +5,7 @@ import Modal from "./Modal.vue";
 import BlockReason from "./BlockReason.vue";
 import { explainBlockReason } from "./blockReasons";
 import ExecutionHistory from "./ExecutionHistory.vue";
-import { isSmoke, priorityClass, priorityLabel, sortByPriority, type PriorityOrder } from "./caseMeta";
+import { caseSearchText, isSmoke, priorityClass, priorityLabel, sortByPriority, type PriorityOrder } from "./caseMeta";
 import { reportFileUrl, type BatchReport } from "./executionReports";
 import { api } from "./api";
 import { createUuid } from "./uuid";
@@ -239,7 +239,7 @@ const filtered = computed(() => {
     (filter.value === "all" || c.smoke) &&
     (!resultFilter.value || (resultFilter.value === "人工放行" ? accepted(c)
       : resultFilter.value === "手动通过" ? manuallyPassed(c) : statusOf(c) === resultFilter.value)) &&
-    (c.id + " " + c.definition["用例标题"]).toLowerCase().includes(term),
+    caseSearchText(c.id, c.definition).includes(term),
   );
   return sortByPriority(rows, prioritySort.value, (row) => row.definition);
 });
@@ -504,7 +504,7 @@ onBeforeUnmount(() => {
         <template v-else>
           <div class="case-list-tools case-execution-tools">
             <label class="search"><Search :size="16" aria-hidden="true" />
-              <input v-model="query" type="search" aria-label="搜索执行用例" placeholder="搜索用例编号或标题" />
+              <input v-model="query" type="search" aria-label="搜索执行用例" placeholder="搜索编号、标题、步骤或预期" />
             </label>
             <label class="case-select"><Filter :size="15" aria-hidden="true" />
               <select v-model="resultFilter" aria-label="筛选执行结果">

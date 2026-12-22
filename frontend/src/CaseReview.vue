@@ -4,7 +4,7 @@ import { Archive, ArrowUpDown, ListChecks, Plus, Search, Upload } from "lucide-v
 import Modal from "./Modal.vue";
 import CaseDataPlan from "./CaseDataPlan.vue";
 import TicketCaseImport from "./TicketCaseImport.vue";
-import { isSmoke, priorityClass, priorityLabel, sortByPriority, type PriorityOrder } from "./caseMeta";
+import { caseSearchText, isSmoke, priorityClass, priorityLabel, sortByPriority, type PriorityOrder } from "./caseMeta";
 import type { Space, Ticket } from "./tickets";
 import type { Catalog } from "./catalog";
 import {
@@ -78,7 +78,7 @@ const visibleRows = computed(() => {
     const approved = r.decision === "approved";
     const inScope = scope.value === "all" || (scope.value === "approved" ? approved : !approved);
     const inFunction = !selectedFunction.value || selectedFunction.value.caseIds.includes(r.code);
-    return inScope && inFunction && (r.code + " " + r.definition["用例标题"]).toLowerCase().includes(term);
+    return inScope && inFunction && caseSearchText(r.code, r.definition).includes(term);
   });
   return sortByPriority(rows, prioritySort.value, (row) => row.definition);
 });
@@ -394,7 +394,7 @@ async function confirmManualReview() {
       <template v-if="b.cases.length">
         <div class="case-list-tools">
           <label class="search"><Search :size="16" aria-hidden="true" />
-            <input type="search" v-model="reviewQuery" aria-label="筛选评审用例" placeholder="搜索用例编号或标题" />
+            <input type="search" v-model="reviewQuery" aria-label="筛选评审用例" placeholder="搜索编号、标题、步骤或预期" />
           </label>
           <label class="case-select"><ArrowUpDown :size="15" aria-hidden="true" />
             <select v-model="prioritySort" aria-label="用例优先级排序">
