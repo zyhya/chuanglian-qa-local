@@ -113,15 +113,39 @@ def test_model_cannot_reference_unapproved_or_unknown_cases():
         "item_index": 0, "function_ids": ["F-NO"], "direct_case_ids": ["X999"],
         "regression_case_ids": ["A1"], "reason": "仅引用有效回归用例",
     }], "unmatched": []}
+    # Guesses are ignored: an invalid function and an unmentioned case cannot run.
     result = delivery_selection.expand(catalog, "交付功能一", raw)
-    assert result["executable"] is True
-    assert [item["code"] for item in result["cases"]] == ["A1"]
-    assert result["items"][0]["functionIds"] == [] and result["items"][0]["directCaseIds"] == []
+    assert result["executable"] is False and result["unmatched"][0]["index"] == 0
+    # Explicitly mentioning a valid case code allows a direct match.
+    explicit = delivery_selection.expand(catalog, "只补跑 A1 用例", {
+        "items": [{"item_index": 0, "function_ids": ["F-NO"], "direct_case_ids": ["A1"],
+                   "regression_case_ids": [], "reason": "清单明确指定 A1"}], "unmatched": []
+    })
+    assert explicit["executable"] is True
+    assert [item["code"] for item in explicit["cases"]] == ["A1"]
     invalid = delivery_selection.expand(catalog, "未知交付", {
         "items": [{"item_index": 0, "function_ids": ["F-NO"], "direct_case_ids": ["X999"],
                    "regression_case_ids": [], "reason": "无"}], "unmatched": []
     })
     assert invalid["executable"] is False and invalid["unmatched"][0]["index"] == 0
+
+
+def test_broad_model_guess_without_functions_is_blocked():
+    catalog = {
+        "functions": [{"featureId": "F1", "featurePoint": "线索", "caseIds": ["L1"]},
+                      {"featureId": "F2", "featurePoint": "订单", "caseIds": ["O1"]}],
+        "cases": [
+            {"code": "L1", "title": "线索录入", "featureIds": ["F1"]},
+            {"code": "O1", "title": "订单支付", "featureIds": ["F2"]},
+        ],
+    }
+    raw = {"items": [{
+        "item_index": 0, "function_ids": [], "direct_case_ids": ["L1", "O1"],
+        "regression_case_ids": ["O1"], "reason": "猜测所有相关用例",
+    }], "unmatched": []}
+    result = delivery_selection.expand(catalog, "交付线索功能，订单以后提测", raw)
+    assert result["executable"] is False and result["cases"] == []
+    assert result["unmatched"][0]["text"] == "交付线索功能，订单以后提测"
 
 
 @pytest.mark.anyio

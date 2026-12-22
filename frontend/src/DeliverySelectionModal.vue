@@ -274,7 +274,8 @@ onBeforeUnmount(() => { if (timer) clearTimeout(timer); });
           <CheckCircle2 v-if="!hasUnmatched" :size="19" aria-hidden="true" />
           <div>
             <strong>{{ hasUnmatched ? "还有交付事项未匹配，需要补充清单" : "已生成智能选测范围" }}</strong>
-            <p>本次清单命中 {{ view.result.functions.length }} 个功能点，将执行 {{ view.result.cases.length }} 条已评审用例。</p>
+            <p v-if="hasUnmatched">已匹配 {{ view.result.functions.length }} 个功能点、{{ view.result.cases.length }} 条用例；未匹配事项处理后才能执行。</p>
+            <p v-else>本次清单命中 {{ view.result.functions.length }} 个功能点，将执行 {{ view.result.cases.length }} 条已评审用例。</p>
           </div>
         </div>
 

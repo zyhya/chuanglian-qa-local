@@ -18,6 +18,7 @@ MAX_FILE_BYTES = 1024 * 1024
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_CHARS = 24000
 MAX_FILES = 5
+RULES_VERSION = 1
 ALLOWED_SUFFIXES = {".txt", ".md", ".markdown", ".xlsx"}
 IMAGE_TYPES = {".png": ("image/png", "png"), ".jpg": ("image/jpeg", "jpg"), ".jpeg": ("image/jpeg", "jpeg"), ".webp": ("image/webp", "webp")}
 
@@ -51,6 +52,11 @@ def recover(store):
         db.execute(
             "UPDATE qa_delivery_selections SET state='failed',error=?,finished=? WHERE state='analyzing'",
             ("分析服务重启，请重新分析提测清单。", q.stamp()),
+        )
+        db.execute(
+            """UPDATE qa_delivery_selections SET state='failed',error=?,finished=?
+               WHERE state='ready' AND coalesce(json_extract(result,'$.rulesVersion'),0)<>?""",
+            ("选测校验规则已更新，请重新分析提测清单。", q.stamp(), RULES_VERSION),
         )
 
 
@@ -142,7 +148,7 @@ def _outcome(row):
         return "待执行"
 
 
-def _short(value, limit=700):
+def _short(value, limit=280):
     if isinstance(value, list):
         text = "；".join(str(item) for item in value)
     elif isinstance(value, dict):
@@ -285,6 +291,10 @@ class SelectionAnalyst(defect_analysis.ConfiguredAnalyst):
         "附带图片属于本次交付清单，仍需按同样规则匹配功能点和使用例。"
         "把每个清单事项匹配到最相关功能点和用例。功能点用于平台随后纳入该功能点的全部已评审用例；"
         "direct_case_ids 只放清单直接命中的用例，regression_case_ids 放受变更影响需要回归的关联用例。"
+        "必须以 function_ids 为主要输出：先识别本次真正交付的功能点和影响范围，平台会展开该功能点的全部用例。"
+        "只有清单明确写出某个用例编号或完整用例标题时才填写 direct_case_ids，禁止把关键词碰巧相关的整批用例塞入直接命中或回归列表。"
+        "清单明确说明尚未提测的模块或“等以后统一提测”的部分不得纳入本次选择，也不能当作本轮关联回归。"
+        "regression_case_ids 只填已命中功能点直接影响的关联回归用例，且 function_ids 为空时不得填写。"
         "一个事项有多个合理候选功能点时全部列出。无法建立依据的事项放入 unmatched 并说明缺少什么。"
         "每个事项必须出现在 items 或 unmatched 中一次，用 item_index 对应输入编号。"
     )
@@ -364,6 +374,14 @@ def _strings(value):
     return [str(item).strip() for item in value if isinstance(item, str) and str(item).strip()] if isinstance(value, list) else []
 
 
+def _explicit_case(text, item):
+    code = item["code"]
+    if re.search(r"(?<![A-Za-z0-9_-])" + re.escape(code) + r"(?![A-Za-z0-9_-])", text, re.I):
+        return True
+    title = str(item.get("title") or "").strip()
+    return len(title) >= 6 and title in text
+
+
 def expand(catalog_data, checklist, raw):
     """Validate model references and deterministically expand selected functions."""
     if not isinstance(raw, dict):
@@ -412,8 +430,18 @@ def expand(catalog_data, checklist, raw):
             function_summary[fid]["caseIds"].update(function_cases)
             if slot["reasons"]:
                 function_summary[fid]["reasons"].extend(slot["reasons"])
-        direct = slot["direct"]
-        regression = slot["regression"]
+        matched_function_ids = set(slot["functionIds"])
+        # Case-level references only count when the checklist itself names the
+        # case code or full title. Broad model guesses must go through functions.
+        direct = {code for code in slot["direct"] if _explicit_case(text, cases[code])}
+        regression = {
+            code for code in slot["regression"]
+            if matched_function_ids
+            and (
+                set(cases[code].get("featureIds", [])) & matched_function_ids
+                or _explicit_case(text, cases[code])
+            )
+        }
         matched = expanded | direct | regression
         if not matched:
             reason = slot["reasons"][0] if slot["reasons"] else (model_unmatched.get(index) or "未匹配到已评审功能点或用例")
@@ -450,6 +478,7 @@ def expand(catalog_data, checklist, raw):
             "reasons": list(dict.fromkeys(entry["reasons"]))[:8],
         })
     return {
+        "rulesVersion": RULES_VERSION,
         "items": public_items,
         "functions": [
             {"featureId": item["featureId"], "featurePoint": item["featurePoint"],
@@ -566,6 +595,8 @@ def confirm(store, db, tid, sid, actor):
     if scope_signature(db, tid) != row["scope_signature"]:
         raise ValueError("用例或功能关联已变化，请重新分析提测清单。")
     result = json.loads(row["result"])
+    if result.get("rulesVersion") != RULES_VERSION:
+        raise ValueError("选测规则已更新，请重新分析提测清单。")
     if result.get("unmatched") or not result.get("executable") or not result.get("cases"):
         raise ValueError("提测清单仍有未匹配事项，请修改清单后重新分析。")
     payload = json.loads(ticket["payload"])
