@@ -7,6 +7,9 @@ import io
 import json
 import logging
 import re
+import shutil
+import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
@@ -17,10 +20,13 @@ from .chat_codex import ChatUnavailable, CodexChat
 MAX_FILE_BYTES = 1024 * 1024
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_TOTAL_CHARS = 24000
+MAX_OCR_CHARS = 12000
+MAX_ITEM_CHARS = MAX_OCR_CHARS + 512
 MAX_FILES = 5
 RULES_VERSION = 1
 ALLOWED_SUFFIXES = {".txt", ".md", ".markdown", ".xlsx"}
 IMAGE_TYPES = {".png": ("image/png", "png"), ".jpg": ("image/jpeg", "jpg"), ".jpeg": ("image/jpeg", "jpeg"), ".webp": ("image/webp", "webp")}
+OCR_SCRIPT = Path(__file__).with_name("assets") / "vision_ocr.swift"
 
 
 def setup(db):
@@ -62,6 +68,72 @@ def recover(store):
 
 def _read_plain(name, data):
     return data.decode("utf-8-sig", errors="replace")
+
+
+def _clean_ocr(text):
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in str(text or "").splitlines()]
+    return "\n".join(line for line in lines if line)
+
+
+def recognize_images(paths):
+    """Extract screenshot text locally so text-only review models can analyze it."""
+    if not paths or sys.platform != "darwin" or not OCR_SCRIPT.is_file():
+        return [None] * len(paths)
+    swift = shutil.which("swift") or "/usr/bin/swift"
+    if not Path(swift).is_file():
+        return [None] * len(paths)
+    try:
+        completed = subprocess.run(
+            [swift, str(OCR_SCRIPT), *[str(path) for path in paths]],
+            capture_output=True, text=True, timeout=120, check=False,
+        )
+        if completed.returncode:
+            logging.getLogger(__name__).warning("提测清单图片 OCR 失败：%s", completed.stderr[-500:])
+            return [None] * len(paths)
+        decoded = json.loads(completed.stdout)
+        by_path = {str(item.get("path")): item.get("text") for item in decoded if isinstance(item, dict)}
+        return [by_path.get(str(path)) for path in paths]
+    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError) as exc:
+        logging.getLogger(__name__).warning("提测清单图片 OCR 不可用：%s", exc)
+        return [None] * len(paths)
+
+
+def merge_ocr_checklist(checklist, images, recognized):
+    """Replace unreadable placeholders with bounded OCR text, one item per image."""
+    lines = checklist.splitlines()
+    additions = []
+    metadata = []
+    total = 0
+    for image, raw in zip(images, recognized, strict=True):
+        content = _clean_ocr(raw)
+        if not content:
+            continue
+        total += len(content)
+        if total > MAX_OCR_CHARS:
+            raise ValueError(
+                f"截图识别出的文字超过 {MAX_OCR_CHARS} 个字符，请拆分为多张截图或上传文字版提测清单。"
+            )
+        marker = "图片交付清单：" + image["name"]
+        if marker in lines:
+            lines.remove(marker)
+        additions.append("图片交付清单（" + image["name"] + "）：" + "；".join(content.splitlines()))
+        metadata.append({"name": image["name"], "chars": len(content)})
+    return "\n".join(lines + additions).strip(), metadata
+
+
+def prepare_image_checklist(checklist, image_files):
+    """Return effective checklist, remaining vision inputs, and OCR trace metadata."""
+    paths = [path for _, path in image_files]
+    recognized = recognize_images(paths)
+    effective, metadata = merge_ocr_checklist(
+        checklist, [image for image, _ in image_files], recognized
+    )
+    remaining = [
+        (image["mediaType"], path.read_bytes())
+        for (image, path), raw in zip(image_files, recognized, strict=True)
+        if not _clean_ocr(raw)
+    ]
+    return effective, remaining, metadata
 
 
 def _read_xlsx(name, data):
@@ -131,7 +203,7 @@ def checklist_items(text):
             continue
         value = re.sub(r"^(?:[-*+•]|\d+[.)、])\s*", "", value).strip()
         if value and value not in items:
-            items.append(value[:1200])
+            items.append(value[:MAX_ITEM_CHARS])
         if len(items) >= 100:
             break
     if not items:
@@ -333,6 +405,17 @@ class SelectionAnalyst(defect_analysis.ConfiguredAnalyst):
         "required": ["items", "unmatched"],
     }
 
+    async def answer(self, prompt, *, images=()):
+        try:
+            result = await super().answer(prompt, images=images)
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ValueError(
+                "选测模型返回了空结果，未能生成选测范围。请补充文字版提测清单后重试，或调整执行器的评审阶段模型。"
+            ) from exc
+        if not isinstance(result, dict):
+            raise ValueError("选测模型没有返回有效结果，请补充文字版提测清单后重试。")
+        return result
+
 
 def execution_snapshot(execution):
     snapshot = {
@@ -529,25 +612,29 @@ class SelectionService:
                 tid = row["ticket"]
                 ticket = q.ticket_row(db, tid)
                 execution = json.loads(ticket["payload"]).get("execution") or {}
-                items = checklist_items(row["checklist"])
+                checklist_items(row["checklist"])
                 data = catalog(db, tid)
                 signature = scope_signature(db, tid)
                 snapshot = execution_snapshot(execution)
                 profile = profile_for(store, snapshot)
-                images = []
+                image_files = []
                 for item in json.loads(row["files"] or "[]"):
                     if item.get("kind") != "image":
                         continue
                     path = (store.directory / item["path"]).resolve()
                     if not path.is_relative_to(store.directory.resolve()) or not path.is_file():
                         raise ValueError("提测清单图片已丢失，请重新上传。")
-                    images.append((item["mediaType"], path.read_bytes()))
-            payload = {
-                "checklist_items": [{"item_index": i, "text": item} for i, item in enumerate(items)],
-                "functions": data["functions"],
-                "cases": data["cases"],
-            }
+                    image_files.append((item, path))
             async with self.slots:
+                effective_checklist, images, recognized = await asyncio.to_thread(
+                    prepare_image_checklist, row["checklist"], image_files
+                )
+                items = checklist_items(effective_checklist)
+                payload = {
+                    "checklist_items": [{"item_index": i, "text": item} for i, item in enumerate(items)],
+                    "functions": data["functions"],
+                    "cases": data["cases"],
+                }
                 raw = await self.ask(store, profile, payload, images)
             with q.transaction(store, True) as db:
                 current = db.execute("SELECT * FROM qa_delivery_selections WHERE id=?", (sid,)).fetchone()
@@ -555,7 +642,9 @@ class SelectionService:
                     return
                 if scope_signature(db, tid) != signature:
                     raise ValueError("分析期间用例或功能关联已发生变化，请重新分析提测清单。")
-                result = expand(data, current["checklist"], raw)
+                result = expand(data, effective_checklist, raw)
+                if recognized:
+                    result["recognizedImages"] = recognized
                 db.execute(
                     """UPDATE qa_delivery_selections SET state='ready',result=?,profile=?,finished=?,error='' WHERE id=?""",
                     (q.encode(result), q.encode(profile_label(profile) | {"execution": snapshot}), q.stamp(), sid),

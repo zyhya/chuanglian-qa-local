@@ -243,7 +243,7 @@ onBeforeUnmount(() => { if (timer) clearTimeout(timer); });
   <Modal :title="'按提测清单选测 · QA-' + String(ticketId).padStart(4, '0')" wide @close="!busy && emit('close')">
     <div class="modal-body delivery-selection">
       <template v-if="!view || view.state === 'failed'">
-        <p class="field-help">填写本次开发实际交付的功能、页面入口、接口及影响范围，可同时上传文字、Excel 或截图。AI 只从当前提测单已评审的用例中选择，平台再按功能点展开并校验。</p>
+        <p class="field-help">填写本次开发实际交付的功能、页面入口、接口及影响范围，可同时上传文字、Excel 或截图。截图先在本地 OCR 识别成文字，再交给 AI 匹配；AI 只从当前提测单已评审的用例中选择，平台再按功能点展开并校验。</p>
         <label class="field">本次提测清单
           <textarea v-model="text" rows="7" maxlength="24000" placeholder="例如：本次交付线索列表的线索专业字段编辑、列表展示和导出，其余功能尚未交付。" />
         </label>

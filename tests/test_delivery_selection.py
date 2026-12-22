@@ -46,13 +46,22 @@ async def test_image_checklist_is_analyzed_expanded_and_runs_selected_cases(plat
     headers = {"X-QA-Client": "workspace"}
     assert (await client.post("/api/auth/login", headers=headers, json={"username": "admin", "password": "fixture-password"})).is_success
     seen = {}
+    monkeypatch.setattr(
+        delivery_selection, "recognize_images", lambda paths: ["交付线索专业字段的新建、编辑、列表与导出"]
+    )
     async def fake_ask(self, store_arg, profile, payload, images=()):
         seen["payload"] = payload
         seen["images"] = images
-        return {"items": [{
-            "item_index": 0, "function_ids": ["F1"], "direct_case_ids": [],
-            "regression_case_ids": ["B001"], "reason": "图片清单确认本次交付模块一",
-        }], "unmatched": []}
+        return {"items": [
+            {
+                "item_index": 0, "function_ids": ["F1"], "direct_case_ids": [],
+                "regression_case_ids": ["B001"], "reason": "文字清单确认本次交付模块一",
+            },
+            {
+                "item_index": 1, "function_ids": ["F1"], "direct_case_ids": [],
+                "regression_case_ids": ["B001"], "reason": "截图识别到线索专业字段编辑和导出",
+            },
+        ], "unmatched": []}
     monkeypatch.setattr(delivery_selection.SelectionService, "ask", fake_ask)
     response = await client.post(
         f"/api/tickets/{tid}/delivery-selections", headers=headers,
@@ -64,9 +73,13 @@ async def test_image_checklist_is_analyzed_expanded_and_runs_selected_cases(plat
     ready = await wait_ready(client, tid, created["id"], headers)
     assert ready["state"] == "ready", ready
     assert ready["files"][0]["kind"] == "image" and ready["files"][0]["mediaType"] == "image/png"
-    assert seen["images"] and seen["images"][0][0] == "image/png"
+    assert seen["images"] == []
+    assert seen["payload"]["checklist_items"][1]["text"] == (
+        "图片交付清单（delivery.png）：交付线索专业字段的新建、编辑、列表与导出"
+    )
     result = ready["result"]
     assert result["executable"] is True and result["unmatched"] == []
+    assert result["recognizedImages"] == [{"name": "delivery.png", "chars": 20}]
     assert {item["code"] for item in result["cases"]} == {"A001", "B001"}
     assert result["functions"][0]["featureId"] == "F1" and result["functions"][0]["caseIds"] == ["A001", "B001"]
     assert any("direct" == kind or "function" == kind for item in result["cases"] for kind in item["selectionTypes"])
@@ -102,6 +115,32 @@ async def test_unmatched_checklist_blocks_execution(platform, monkeypatch):
     assert ready["result"]["unmatched"][0]["text"] == "未交付的功能"
     blocked = await client.post(f"/api/tickets/{tid}/delivery-selections/{created['id']}/confirm", headers=headers)
     assert blocked.status_code == 409 and "未匹配事项" in blocked.json()["detail"]
+
+
+def test_ocr_text_replaces_private_placeholder_without_sending_image(monkeypatch, tmp_path):
+    image = tmp_path / "截图.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+    monkeypatch.setattr(delivery_selection, "recognize_images", lambda paths: [" 新增线索\n\n导入线索  "])
+    checklist = "图片交付清单：截图.png"
+    effective, remaining, metadata = delivery_selection.prepare_image_checklist(
+        checklist, [(
+            {"name": "截图.png", "kind": "image", "mediaType": "image/png"}, image,
+        )]
+    )
+    assert effective == "图片交付清单（截图.png）：新增线索；导入线索"
+    assert remaining == [] and metadata == [{"name": "截图.png", "chars": 9}]
+    assert delivery_selection.checklist_items(effective) == ["图片交付清单（截图.png）：新增线索；导入线索"]
+
+
+@pytest.mark.anyio
+async def test_empty_model_output_has_actionable_error(monkeypatch):
+    async def empty(self, prompt, *, images=()):
+        return json.loads(b"")
+
+    monkeypatch.setattr(delivery_selection.CodexChat, "answer", empty)
+    analyst = delivery_selection.SelectionAnalyst(object())
+    with pytest.raises(ValueError, match="模型返回了空结果"):
+        await analyst.answer("fixture")
 
 
 def test_model_cannot_reference_unapproved_or_unknown_cases():
