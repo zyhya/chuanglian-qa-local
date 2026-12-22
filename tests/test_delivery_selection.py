@@ -134,13 +134,35 @@ def test_ocr_text_replaces_private_placeholder_without_sending_image(monkeypatch
 
 @pytest.mark.anyio
 async def test_empty_model_output_has_actionable_error(monkeypatch):
+    calls = 0
+
     async def empty(self, prompt, *, images=()):
+        nonlocal calls
+        calls += 1
         return json.loads(b"")
 
     monkeypatch.setattr(delivery_selection.CodexChat, "answer", empty)
     analyst = delivery_selection.SelectionAnalyst(object())
-    with pytest.raises(ValueError, match="模型返回了空结果"):
+    with pytest.raises(ValueError, match="连续两次未返回"):
         await analyst.answer("fixture")
+    assert calls == 2
+
+
+@pytest.mark.anyio
+async def test_empty_model_output_retries_once(monkeypatch):
+    calls = 0
+
+    async def recover(self, prompt, *, images=()):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return json.loads(b"")
+        return {"items": [], "unmatched": []}
+
+    monkeypatch.setattr(delivery_selection.CodexChat, "answer", recover)
+    analyst = delivery_selection.SelectionAnalyst(object())
+    assert await analyst.answer("fixture") == {"items": [], "unmatched": []}
+    assert calls == 2
 
 
 def test_model_cannot_reference_unapproved_or_unknown_cases():
@@ -235,6 +257,29 @@ def test_checklist_accepts_text_markdown_excel_and_image():
     assert "补充：线索专业导入" in text and "线索列表 → 编辑线索" in text
     assert "线索专业 | 支持编辑、列表及导出" in text
     assert [item["kind"] for item in records] == ["document", "document", "image"]
+
+
+def test_markdown_checklist_skips_layout_rows_and_normalizes_table_items():
+    text = """【交付说明.md】
+# 本期交付
+
+| 模块 | 本期新增或修改 |
+| --- | --- |
+| 线索基础信息 | 新增专业字段，支持编辑和导出 |
+| 首次跟进 | **新建线索**时同步登记首次跟进 |
+| 线索列表 | 新增筛选条件 |
+
+---
+```
+订单列表
+```
+"""
+    assert delivery_selection.checklist_items(text) == [
+        "线索基础信息：新增专业字段，支持编辑和导出",
+        "首次跟进：新建线索时同步登记首次跟进",
+        "线索列表：新增筛选条件",
+        "订单列表",
+    ]
 
 
 

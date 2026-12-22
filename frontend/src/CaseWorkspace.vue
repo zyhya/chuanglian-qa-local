@@ -43,6 +43,7 @@ const book = ref<CaseBook>(),
   submitting = ref(false);
 const filter = ref<"all" | "smoke">("all"),
   selected = ref<string[]>([]),
+  selectedFeatureIds = ref<string[]>([]),
   page = ref(1);
 const query = ref("");
 const resultFilter = ref("");
@@ -84,6 +85,22 @@ const blockingNotice = computed(() => {
 const occupied = computed(
   () => new Set(activeRuns.value.flatMap((r) => r.caseIds)),
 );
+const featureNodes = computed(() => book.value?.functionTree?.nodes ?? []);
+const featureCaseIdsByNode = computed(() => {
+  const available = new Set((book.value?.cases ?? []).map((item) => item.id));
+  return new Map(featureNodes.value.map((node) => [
+    node.featureId,
+    node.caseIds.filter((code) => available.has(code)),
+  ]));
+});
+const featureFilterActive = computed(() => selectedFeatureIds.value.length > 0);
+const selectedFeatureCaseIds = computed(() => new Set(
+  selectedFeatureIds.value.flatMap((id) => featureCaseIdsByNode.value.get(id) ?? []),
+));
+const selectedFeatureCaseCount = computed(() => selectedFeatureCaseIds.value.size);
+function featureCaseCount(node: { featureId: string }) {
+  return featureCaseIdsByNode.value.get(node.featureId)?.length ?? 0;
+}
 const caseEditingLocked = computed(() => locked.value || activeRuns.value.length > 0);
 const liveRows = computed(() => {
   const rows = new Map<string, Outcome>();
@@ -239,6 +256,7 @@ const filtered = computed(() => {
   const term = query.value.trim().toLowerCase();
   const rows = (book.value?.cases ?? []).filter(c =>
     (filter.value === "all" || c.smoke) &&
+    (!featureFilterActive.value || selectedFeatureCaseIds.value.has(c.id)) &&
     (!resultFilter.value || (resultFilter.value === "人工放行" ? accepted(c)
       : resultFilter.value === "手动通过" ? manuallyPassed(c) : statusOf(c) === resultFilter.value)) &&
     caseSearchText(c.id, c.definition).includes(term),
@@ -261,6 +279,9 @@ const selectedRows = computed(() => {
 });
 const selectedForPass = computed(() => selectedRows.value.filter(canPass));
 const executionIds = computed(() => selectedRows.value.filter(canExecute).map(c => c.id));
+const featureExecutionIds = computed(() =>
+  featureFilterActive.value ? filtered.value.filter(canExecute).map(c => c.id) : [],
+);
 const allSelected = computed(() => selectable.value.size > 0 && selectedRows.value.length === selectable.value.size);
 const pages = computed(() =>
   Math.max(1, Math.ceil(filtered.value.length / 15)),
@@ -335,7 +356,7 @@ function date(n: number) {
 function selectAll() {
   selected.value = allSelected.value ? [] : [...selectable.value];
 }
-watch([filter, query, resultFilter, prioritySort], () => {
+watch([filter, query, resultFilter, prioritySort, () => selectedFeatureIds.value.join("\u0000")], () => {
   manualNotice.value = "";
   selected.value = [];
   page.value = 1;
@@ -352,6 +373,10 @@ async function load() {
     const data: CaseBook = props.space === "demo" ? demoCaseBook(props.ticket) : await api(url() + "/casework");
     if (request !== version) return;
     book.value = data;
+    const availableFeatures = new Set((data.functionTree?.nodes ?? []).map((node) => node.featureId));
+    if (selectedFeatureIds.value.some((id) => !availableFeatures.has(id))) {
+      selectedFeatureIds.value = selectedFeatureIds.value.filter((id) => availableFeatures.has(id));
+    }
     error.value = "";
     activity.value = data.activity;
   } catch (e) {
@@ -504,6 +529,38 @@ onBeforeUnmount(() => {
           <button v-if="!readOnly" class="btn small" :disabled="locked || submitting" @click="submit('design', [])">生成用例</button>
         </div>
         <template v-else>
+          <section v-if="view === 'cases' && featureNodes.length" class="execution-function-panel" aria-label="按功能筛选执行">
+            <header class="execution-function-head">
+              <div>
+                <h3>按功能筛选执行</h3>
+                <p>可多选功能点，列表展示所选功能点关联用例的并集。</p>
+              </div>
+              <div v-if="selectedFeatureIds.length" class="execution-function-selection">
+                <span>已选 {{ selectedFeatureIds.length }} 个功能点 · 关联 {{ selectedFeatureCaseCount }} 条用例</span>
+                <button type="button" class="text-btn" @click="selectedFeatureIds = []">清除选择</button>
+              </div>
+            </header>
+            <div class="execution-function-list" role="group" aria-label="多选功能点">
+              <label v-for="node in featureNodes" :key="node.featureId" class="execution-function-option"
+                :class="{ picked: selectedFeatureIds.includes(node.featureId), unavailable: !featureCaseCount(node) }">
+                <input v-model="selectedFeatureIds" type="checkbox" :value="node.featureId" :disabled="!featureCaseCount(node)" />
+                <span class="execution-function-copy">
+                  <strong>{{ node.featurePoint }}</strong>
+                  <span><code>{{ node.featureId }}</code><small>{{ featureCaseCount(node) }} 条用例</small></span>
+                </span>
+              </label>
+            </div>
+            <footer class="execution-function-foot">
+              <p v-if="!selectedFeatureIds.length">未选择时显示全部用例；勾选多个功能点后会合并显示其关联用例。</p>
+              <p v-else>已选 {{ selectedFeatureIds.length }} 个功能点，关联 {{ selectedFeatureCaseCount }} 条用例<template v-if="!readOnly">；当前筛选结果可自动执行 {{ featureExecutionIds.length }} 条。</template></p>
+              <button v-if="selectedFeatureIds.length && !readOnly" type="button" class="btn primary small"
+                :disabled="submitting || !featureExecutionIds.length"
+                :title="executionLocked ? '当前有任务正在执行，请等待结束后再执行' : !featureExecutionIds.length ? '当前筛选结果没有可自动执行的用例' : '执行当前功能点、搜索与状态筛选范围内可自动执行的用例'"
+                @click="submit('execute', featureExecutionIds)">
+                <Play :size="14" aria-hidden="true" />执行所选功能（{{ featureExecutionIds.length }}）
+              </button>
+            </footer>
+          </section>
           <div class="case-list-tools case-execution-tools">
             <label class="search"><Search :size="16" aria-hidden="true" />
               <input v-model="query" type="search" aria-label="搜索执行用例" placeholder="搜索编号、标题、步骤或预期" />

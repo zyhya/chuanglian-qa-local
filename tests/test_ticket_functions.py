@@ -92,6 +92,22 @@ def _csv(rows):
 
 
 @pytest.mark.anyio
+async def test_casework_exposes_function_tree_for_multi_select_execution(platform):
+    client, store = platform
+    await authenticated(client)
+    tid = _ticket(store)
+    _seed(store, tid)
+
+    response = await client.get(f"/api/tickets/{tid}/casework")
+    assert response.status_code == 200, response.text
+    tree = response.json()["functionTree"]
+    nodes = {node["featureId"]: node for node in tree["nodes"]}
+    assert set(nodes) == {"F1", "F2"}
+    assert nodes["F1"]["caseIds"] == ["A1", "A2"]
+    assert nodes["F2"]["caseIds"] == ["A2"]
+
+
+@pytest.mark.anyio
 async def test_ticket_import_preview_deduplicates_and_records_feature_links(platform):
     client, store = platform
     await authenticated(client)

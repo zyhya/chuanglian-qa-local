@@ -6,7 +6,7 @@ from hashlib import sha256
 from contextlib import closing
 from .casefiles import ticket_file
 from .coverage_audit import execution_deferred
-from . import catalog, data_preparation, requirement_qa, quality, preflight, defects
+from . import catalog, data_preparation, requirement_qa, quality, preflight, defects, ticket_functions
 
 
 def setup(db):
@@ -335,6 +335,7 @@ def dossier(store, ticket_id):
         numbers = batch_numbers(db, ticket_id)
         return {
             "cases": cases,
+            "functionTree": ticket_functions.snapshot(db, ticket_id, store.directory / "runs"),
             "activity": activity(db, ticket_id),
             "defects": [
                 {"batch": r["batch"], "number": numbers.get(r["batch"]), "record": json.loads(r["record"])}

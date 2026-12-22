@@ -185,6 +185,41 @@
 .ticket-case-panel .case-detail h3 { margin-block: 6px 10px; font-size: 17px; }
 .case-detail .case-fields { padding-top: 14px; margin: 14px 0 0; border-top: 1px solid var(--line); line-height: 1.65; }
 .ticket-case-table .case-priority-cell { width: 84px; }
+.execution-function-panel {
+  margin: 12px var(--case-gutter) 0; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--surface); overflow: hidden;
+}
+.execution-function-head {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px;
+  padding: 11px 14px; border-bottom: 1px solid var(--line); background: var(--ground);
+}
+.execution-function-head h3 { margin: 0 0 3px; font-size: 15px; }
+.execution-function-head p { margin: 0; color: var(--secondary); font-size: 12px; }
+.execution-function-selection { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; color: #4e3ca2; font-weight: 600; }
+.execution-function-selection .text-btn { font-weight: 500; }
+.execution-function-list {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); align-content: start; gap: 8px;
+  max-height: 224px; padding: 12px 14px; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
+}
+.execution-function-option {
+  display: flex; align-items: flex-start; gap: 9px; min-width: 0; padding: 9px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface); cursor: pointer;
+}
+.execution-function-option:hover { border-color: #cfc8ef; background: #faf9ff; }
+.execution-function-option.picked { border-color: #c5baea; background: var(--purple-soft); }
+.execution-function-option.unavailable { opacity: .6; cursor: default; }
+.execution-function-option input { flex: none; width: 15px; height: 15px; margin: 3px 0 0; accent-color: var(--accent); }
+.execution-function-copy { display: grid; gap: 4px; min-width: 0; }
+.execution-function-copy strong { font-size: 13px; line-height: 1.45; }
+.execution-function-copy > span { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.execution-function-copy code { color: var(--secondary); font-size: 11px; }
+.execution-function-copy small { color: var(--secondary); font-size: 12px; }
+.execution-function-foot {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px;
+  padding: 9px 14px; border-top: 1px solid var(--line); background: #fbfcfe;
+}
+.execution-function-foot p { margin: 0; color: var(--secondary); font-size: 12px; line-height: 1.5; }
+.execution-function-foot .btn { margin-left: auto; }
 .function-workspace {
   margin: 12px var(--case-gutter); border: 1px solid var(--line); border-radius: 9px;
   background: var(--surface); overflow: hidden;
@@ -297,6 +332,8 @@
   .case-bulk-actions .btn { flex: 1 0 auto; }
   .case-select { justify-self: start; }
   .case-main-action { grid-column: 2; }
+  .execution-function-list { grid-template-columns: minmax(0, 1fr); max-height: 260px; }
+  .execution-function-foot .btn { width: 100%; justify-content: center; margin-left: 0; }
 }
 @container (max-width: 360px) {
   .ticket-case-table tbody tr {

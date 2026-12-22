@@ -1,5 +1,6 @@
 import type { DataPreparationRow, Result, Status } from "./tickets";
 import { explainBlockReason, type BlockExplanation } from "./blockReasons";
+import type { FunctionTree } from "./quality";
 
 export type RecordFields = Record<string, unknown>;
 export const dataPlanModes = { create: "创建专用数据", select: "按条件查询", select_or_create: "查找，缺少时创建", absent: "核查不存在" } as const;
@@ -91,6 +92,7 @@ export type Activity = { executionBlock: string; revision: string; runs: Run[]; 
 export type CaseBook = {
   activity?: Activity;
   cases: Case[];
+  functionTree?: FunctionTree;
   defects: { batch: number; number?: number; record: RecordFields }[];
   runs: Run[];
   assets: { batch: number; number?: number; kind: string }[];

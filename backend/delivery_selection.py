@@ -27,6 +27,10 @@ RULES_VERSION = 1
 ALLOWED_SUFFIXES = {".txt", ".md", ".markdown", ".xlsx"}
 IMAGE_TYPES = {".png": ("image/png", "png"), ".jpg": ("image/jpeg", "jpg"), ".jpeg": ("image/jpeg", "jpeg"), ".webp": ("image/webp", "webp")}
 OCR_SCRIPT = Path(__file__).with_name("assets") / "vision_ocr.swift"
+MARKDOWN_TABLE_SEPARATOR = re.compile(r"^\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?$")
+MARKDOWN_RULE = re.compile(r"^(?:-{3,}|\*{3,}|_{3,})$")
+CASE_DETAIL_CHARS = 60
+MODEL_ATTEMPTS = 2
 
 
 def setup(db):
@@ -197,11 +201,28 @@ def combine_checklist(text, files):
 
 def checklist_items(text):
     items = []
-    for line in text.splitlines():
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
         value = line.strip()
         if not value or value.startswith("【") and value.endswith("】"):
             continue
-        value = re.sub(r"^(?:[-*+•]|\d+[.)、])\s*", "", value).strip()
+        if value.startswith("```") or re.match(r"^#{1,6}\s", value) or MARKDOWN_RULE.fullmatch(value):
+            continue
+        if MARKDOWN_TABLE_SEPARATOR.fullmatch(value):
+            continue
+        if index + 1 < len(lines) and MARKDOWN_TABLE_SEPARATOR.fullmatch(lines[index + 1].strip()):
+            continue
+        if value.startswith("|") and value.endswith("|"):
+            cells = [
+                cell.replace("**", "").replace("__", "").replace("`", "").strip()
+                for cell in value.strip("|").split("|")
+            ]
+            cells = [cell for cell in cells if cell]
+            if not cells:
+                continue
+            value = cells[0] + ("：" + "；".join(cells[1:]) if len(cells) > 1 else "")
+        else:
+            value = re.sub(r"^(?:[-*+•]|\d+[.)、])\s*", "", value).strip()
         if value and value not in items:
             items.append(value[:MAX_ITEM_CHARS])
         if len(items) >= 100:
@@ -251,8 +272,8 @@ def catalog(db, tid):
             "smoke": str(row["definition"].get("备注") or "").startswith("【冒烟】"),
             "featureIds": sorted(set(links.get(row["code"], []))),
             "lastResult": outcomes.get(row["code"], "待执行"),
-            "steps": _short(row["definition"].get("操作步骤")),
-            "expected": _short(row["definition"].get("预期结果")),
+            "steps": _short(row["definition"].get("操作步骤"), CASE_DETAIL_CHARS),
+            "expected": _short(row["definition"].get("预期结果"), CASE_DETAIL_CHARS),
         }
         for row in approved
     ]
@@ -406,12 +427,17 @@ class SelectionAnalyst(defect_analysis.ConfiguredAnalyst):
     }
 
     async def answer(self, prompt, *, images=()):
-        try:
-            result = await super().answer(prompt, images=images)
-        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
-            raise ValueError(
-                "选测模型返回了空结果，未能生成选测范围。请补充文字版提测清单后重试，或调整执行器的评审阶段模型。"
-            ) from exc
+        for attempt in range(MODEL_ATTEMPTS):
+            try:
+                result = await super().answer(prompt, images=images)
+                break
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                if attempt + 1 < MODEL_ATTEMPTS:
+                    logging.getLogger(__name__).warning("选测模型输出无法解析，自动重试一次：%s", exc)
+                    continue
+                raise ValueError(
+                    "选测模型连续两次未返回可解析的结果，未能生成选测范围。请稍后重试，或补充更简明的文字版提测清单。"
+                ) from exc
         if not isinstance(result, dict):
             raise ValueError("选测模型没有返回有效结果，请补充文字版提测清单后重试。")
         return result

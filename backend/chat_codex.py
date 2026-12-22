@@ -155,7 +155,7 @@ class CodexChat:
                 self.checked_at = float("-inf")
                 raise ChatUnavailable(await self.unavailable() or "Codex 暂时无法回答，请稍后重试。")
             with output.open("rb") as file:
-                return json.loads(file.read(32_768))
+                return json.loads(file.read(262_144))
 
 
 class TicketCodexChat(CodexChat):

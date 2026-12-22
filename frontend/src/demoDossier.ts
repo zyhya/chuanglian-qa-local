@@ -426,7 +426,7 @@ export function demoCaseBook(t: Ticket): CaseBook {
     用例编号: failure.case_id, 测试模块: t.title, "环境/版本": [t.target, t.version].join(" · "),
     复现步骤: failure.steps, 实际结果: failure.actual, 预期结果: failure.expected, 证据: failure.evidence,
   }}] : [];
-  return { cases, runs: data.runs, defects, attempts: [], assets: [],
+  return { cases, functionTree: demoReview(t).functionTree, runs: data.runs, defects, attempts: [], assets: [],
     activity: { executionBlock: reviewBlock(t, data), revision: "", runs: [], primary: [] },
   };
 }
