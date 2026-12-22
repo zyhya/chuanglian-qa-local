@@ -452,7 +452,7 @@ export function changeDemoManualPass(t: Ticket, targets: ManualCaseTarget[], act
   data.manualDecisions = { ...data.manualDecisions, ...Object.fromEntries(entries) };
   save(t, data);
 }
-export function recordDemoBatch(t: Ticket, mode: Run["mode"], ids: string[]) {
+export function recordDemoBatch(t: Ticket, mode: Run["mode"], ids: string[], options: { partial?: boolean } = {}) {
   if (demoReviewBook(t).active) throw new Error("本单正在执行，请等待当前任务完成。");
   const data = read(t), now = Date.now();
   const runId = (data.runs[0]?.id ?? 0) + 1;
@@ -463,7 +463,7 @@ export function recordDemoBatch(t: Ticket, mode: Run["mode"], ids: string[]) {
     const block = demoExecutionBlock(t);
     if (block) throw new Error(block);
     const reviews = demoReview(t);
-    if(reviews.waiting || reviews.cases.some(r=>ids.includes(r.code)&&r.decision!=="approved")) throw Error("请先完成两轮用例评审");
+    if((reviews.waiting && !options.partial) || reviews.cases.some(r=>ids.includes(r.code)&&r.decision!=="approved")) throw Error("请先完成两轮用例评审");
     const cases = demoCaseBook(t).cases;
     outcomes = [...new Set(ids)].map(id => {
       const c = cases.find(c => c.id === id);

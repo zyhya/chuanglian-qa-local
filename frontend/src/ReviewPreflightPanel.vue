@@ -4,7 +4,7 @@ import { api } from "./api";
 import { reviewPreflightLabels, type ReviewPreflight } from "./tickets";
 
 const props = defineProps<{ ticketId: number; check: ReviewPreflight; personal?: boolean; demo?: boolean }>();
-const emit = defineEmits<{ refresh: []; demoStart: [] }>();
+const emit = defineEmits<{ refresh: []; demoStart: []; selectDelivery: [] }>();
 const confirmed = ref<number[]>([]);
 const busy = ref(false);
 const error = ref("");
@@ -41,9 +41,12 @@ async function retry() {
   <section class="ticket-card review-preflight" aria-labelledby="review-preflight-title">
     <div class="ticket-card-head">
       <h2 id="review-preflight-title">{{ reviewPreflightLabels[check.state] }}</h2>
-      <button v-if="check.state !== 'checking'" type="button" class="btn small primary" :disabled="!canRetry" @click="retry">
-        {{ awaitingStart ? "开始测试" : confirmed.length ? "确认核验并重新检查" : "重新检查" }}
-      </button>
+      <div v-if="!personal && check.state !== 'checking'" class="review-preflight-actions">
+        <button v-if="awaitingStart" type="button" class="btn small" @click="emit('selectDelivery')">按提测清单选测</button>
+        <button type="button" class="btn small primary" :disabled="!canRetry" @click="retry">
+          {{ awaitingStart ? "开始测试" : confirmed.length ? "确认核验并重新检查" : "重新检查" }}
+        </button>
+      </div>
     </div>
     <p class="muted" role="status">{{ awaitingStart
       ? "用例已评审。开发交付并确认测试版本就绪后，点击「开始测试」进行检查、准备数据并执行。"
@@ -68,4 +71,5 @@ async function retry() {
 .review-preflight ul { display: grid; gap: 10px; padding: 0; margin: 14px 0 0; list-style: none; }
 .review-preflight li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .review-preflight label { display: inline-flex; align-items: center; gap: 5px; }
+.review-preflight-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 </style>

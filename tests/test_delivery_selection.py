@@ -1,0 +1,189 @@
+"""Partial-delivery checklist analysis, validation and selected execution."""
+
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from backend import delivery_selection, preflight, quality, ticket_functions
+from test_incremental_review import _row, _ticket
+
+
+
+def _awaiting_start(store, tid):
+    with quality.transaction(store, True) as db:
+        ticket = quality.ticket_row(db, tid)
+        result = json.loads(ticket["result"] or "{}")
+        result["reviewPreflight"] = {"state": "awaiting_start", "revision": "fixture", "checks": []}
+        db.execute("UPDATE tickets SET status='blocked',result=? WHERE id=?", (quality.encode(result), tid))
+
+
+async def wait_ready(client, tid, sid, headers):
+    for _ in range(80):
+        response = await client.get(f"/api/tickets/{tid}/delivery-selections/{sid}", headers=headers)
+        assert response.status_code == 200, response.text
+        data = response.json()
+        if data["state"] != "analyzing":
+            return data
+        await asyncio.sleep(0.02)
+    raise AssertionError("selection analysis did not finish")
+
+
+@pytest.mark.anyio
+async def test_image_checklist_is_analyzed_expanded_and_runs_selected_cases(platform, monkeypatch):
+    client, store = platform
+    rows = [
+        _row("A001", "核心创建", "创建成功并回查", smoke=True),
+        _row("B001", "关联修改", "修改成功并回查"),
+        _row("C001", "无关功能", "其他模块不受影响", module="模块二"),
+    ]
+    tid = _ticket(store, rows)
+    _awaiting_start(store, tid)
+    with quality.transaction(store, True) as db:
+        db.execute("UPDATE tickets SET payload=json_set(payload,'$.agentId',1) WHERE id=?", (tid,))
+        db.execute("DELETE FROM qa_ticket_case_functions WHERE ticket=? AND code='C001'", (tid,))
+    headers = {"X-QA-Client": "workspace"}
+    assert (await client.post("/api/auth/login", headers=headers, json={"username": "admin", "password": "fixture-password"})).is_success
+    seen = {}
+    async def fake_ask(self, store_arg, profile, payload, images=()):
+        seen["payload"] = payload
+        seen["images"] = images
+        return {"items": [{
+            "item_index": 0, "function_ids": ["F1"], "direct_case_ids": [],
+            "regression_case_ids": ["B001"], "reason": "图片清单确认本次交付模块一",
+        }], "unmatched": []}
+    monkeypatch.setattr(delivery_selection.SelectionService, "ask", fake_ask)
+    response = await client.post(
+        f"/api/tickets/{tid}/delivery-selections", headers=headers,
+        data={"text": "本次交付模块一"},
+        files=[("files", ("delivery.png", b"\x89PNG\r\n\x1a\nfixture", "image/png"))],
+    )
+    assert response.status_code == 202, response.text
+    created = response.json()
+    ready = await wait_ready(client, tid, created["id"], headers)
+    assert ready["state"] == "ready", ready
+    assert ready["files"][0]["kind"] == "image" and ready["files"][0]["mediaType"] == "image/png"
+    assert seen["images"] and seen["images"][0][0] == "image/png"
+    result = ready["result"]
+    assert result["executable"] is True and result["unmatched"] == []
+    assert {item["code"] for item in result["cases"]} == {"A001", "B001"}
+    assert result["functions"][0]["featureId"] == "F1" and result["functions"][0]["caseIds"] == ["A001", "B001"]
+    assert any("direct" == kind or "function" == kind for item in result["cases"] for kind in item["selectionTypes"])
+    monkeypatch.setattr(delivery_selection.preflight, "require", lambda *args: "fixture-preflight-proof")
+    confirmed = await client.post(f"/api/tickets/{tid}/delivery-selections/{created['id']}/confirm", headers=headers)
+    assert confirmed.status_code == 200, confirmed.text
+    payload = confirmed.json()
+    assert payload["cases"] == ["A001", "B001"] and payload["alreadyConfirmed"] is False
+    again = await client.post(f"/api/tickets/{tid}/delivery-selections/{created['id']}/confirm", headers=headers)
+    assert again.status_code == 200 and again.json()["alreadyConfirmed"] is True and again.json()["run"] == payload["run"]
+    with quality.transaction(store) as db:
+        run = db.execute("SELECT * FROM case_runs WHERE id=?", (payload["run"],)).fetchone()
+        assert run["mode"] == "execute" and json.loads(run["selection"]) == ["A001", "B001"]
+        assert db.execute("SELECT 1 FROM qa_run_preflight WHERE run=?", (payload["run"],)).fetchone()
+        ticket = quality.ticket_row(db, tid)
+        assert json.loads(ticket["result"])["reviewPreflight"]["state"] == "awaiting_start"
+        assert db.execute("SELECT code FROM ticket_cases WHERE ticket_id=? ORDER BY rowid", (tid,)).fetchall()[2]["code"] == "C001"
+
+
+@pytest.mark.anyio
+async def test_unmatched_checklist_blocks_execution(platform, monkeypatch):
+    client, store = platform
+    tid = _ticket(store, [_row("A001", "核心创建", "创建成功并回查", smoke=True)])
+    _awaiting_start(store, tid)
+    headers = {"X-QA-Client": "workspace"}
+    assert (await client.post("/api/auth/login", headers=headers, json={"username": "admin", "password": "fixture-password"})).is_success
+    async def fake_ask(self, store_arg, profile, payload, images=()):
+        return {"items": [], "unmatched": [{"item_index": 0, "reason": "清单中的功能不在已评审范围"}]}
+    monkeypatch.setattr(delivery_selection.SelectionService, "ask", fake_ask)
+    created = (await client.post(f"/api/tickets/{tid}/delivery-selections", headers=headers, data={"text": "未交付的功能"})).json()
+    ready = await wait_ready(client, tid, created["id"], headers)
+    assert ready["state"] == "ready" and ready["result"]["executable"] is False
+    assert ready["result"]["unmatched"][0]["text"] == "未交付的功能"
+    blocked = await client.post(f"/api/tickets/{tid}/delivery-selections/{created['id']}/confirm", headers=headers)
+    assert blocked.status_code == 409 and "未匹配事项" in blocked.json()["detail"]
+
+
+def test_model_cannot_reference_unapproved_or_unknown_cases():
+    catalog = {
+        "functions": [{"featureId": "F1", "featurePoint": "功能一", "caseIds": ["A1"]}],
+        "cases": [{"code": "A1", "title": "已批准"}],
+    }
+    raw = {"items": [{
+        "item_index": 0, "function_ids": ["F-NO"], "direct_case_ids": ["X999"],
+        "regression_case_ids": ["A1"], "reason": "仅引用有效回归用例",
+    }], "unmatched": []}
+    result = delivery_selection.expand(catalog, "交付功能一", raw)
+    assert result["executable"] is True
+    assert [item["code"] for item in result["cases"]] == ["A1"]
+    assert result["items"][0]["functionIds"] == [] and result["items"][0]["directCaseIds"] == []
+    invalid = delivery_selection.expand(catalog, "未知交付", {
+        "items": [{"item_index": 0, "function_ids": ["F-NO"], "direct_case_ids": ["X999"],
+                   "regression_case_ids": [], "reason": "无"}], "unmatched": []
+    })
+    assert invalid["executable"] is False and invalid["unmatched"][0]["index"] == 0
+
+
+@pytest.mark.anyio
+async def test_scope_change_or_model_failure_never_creates_run(tmp_path, monkeypatch):
+    from backend.store import Store
+    store = Store(tmp_path / "data")
+    rows = [_row("A001", "核心创建", "创建成功并回查", smoke=True)]
+    tid = _ticket(store, rows)
+    _awaiting_start(store, tid)
+    # Create without scheduling so the test can simulate a concurrent case change.
+    with quality.transaction(store, True) as db:
+        sid = db.execute(
+            """INSERT INTO qa_delivery_selections(
+                 ticket,request_key,checklist,files,state,scope_signature,actor,created)
+               VALUES(?,?,?,'[]','analyzing',?,'admin',?)""",
+            (tid, "delivery-change", "模块一交付", delivery_selection.scope_signature(db, tid), quality.stamp()),
+        ).lastrowid
+    async def fake_ask(self, store_arg, profile, payload, images=()):
+        with quality.transaction(store_arg, True) as db:
+            db.execute("UPDATE ticket_cases SET definition=json_set(definition,'$.预期结果',json('[\"并发修改\"]')) WHERE ticket_id=? AND code='A001'", (tid,))
+        return {"items": [{"item_index": 0, "function_ids": ["F1"], "direct_case_ids": [],
+                           "regression_case_ids": [], "reason": "匹配"}], "unmatched": []}
+    monkeypatch.setattr(delivery_selection.SelectionService, "ask", fake_ask)
+    service = delivery_selection.SelectionService()
+    await service._process(store, sid)
+    with quality.transaction(store) as db:
+        view = delivery_selection.get(db, tid, sid)
+        assert view["state"] == "failed" and "发生变化" in view["error"]
+        assert db.execute("SELECT count(*) FROM case_runs").fetchone()[0] == 0
+
+
+def test_checklist_accepts_text_markdown_excel_and_image():
+    import io
+    from openpyxl import Workbook
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "本次交付"
+    sheet.append(["功能", "交付说明"])
+    sheet.append(["线索专业", "支持编辑、列表及导出"])
+    stream = io.BytesIO()
+    workbook.save(stream)
+    workbook.close()
+    text, records = delivery_selection.combine_checklist("补充：线索专业导入", [
+        ("说明.md", "## 页面入口\n线索列表 → 编辑线索".encode()),
+        ("交付清单.xlsx", stream.getvalue()),
+        ("截图.png", b"\x89PNG\r\n\x1a\nfixture"),
+    ])
+    assert "补充：线索专业导入" in text and "线索列表 → 编辑线索" in text
+    assert "线索专业 | 支持编辑、列表及导出" in text
+    assert [item["kind"] for item in records] == ["document", "document", "image"]
+
+
+
+def test_custom_codex_responses_profile_keeps_protocol_for_selection(tmp_path):
+    from types import SimpleNamespace
+    store = SimpleNamespace(directory=tmp_path, model_key=lambda *args: "fixture-key")
+    execution = {
+        "engine": "custom", "modelId": 4, "code": "deepseek-v4.1-flash", "effort": "",
+        "protocol": "openai-responses", "baseUrl": "https://model.example.test/v1",
+        "stageModels": {},
+    }
+    snapshot = delivery_selection.execution_snapshot(execution)
+    assert snapshot["protocol"] == "openai-responses" and snapshot["baseUrl"] == execution["baseUrl"]
+    profile = delivery_selection.profile_for(store, snapshot)
+    assert profile.model == "deepseek-v4.1-flash" and profile.engine == "custom"

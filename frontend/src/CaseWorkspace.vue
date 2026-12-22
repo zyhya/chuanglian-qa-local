@@ -73,9 +73,11 @@ const locked = computed(
     active(props.ticket.status) ||
     activeRuns.value.some((r) => r.mode === "design"),
 );
-const executionLocked = computed(() => locked.value || Boolean(props.ticket.result?.awaitingQA || activity.value?.executionBlock));
+const awaitingStart = computed(() => props.ticket.reviewPreflight?.state === "awaiting_start" || props.ticket.reviewPreflightState === "awaiting_start");
+const executionLocked = computed(() => locked.value || activeRuns.value.length > 0 || Boolean(activity.value?.executionBlock || (props.ticket.result?.awaitingQA && !awaitingStart.value)));
 const blockingNotice = computed(() => {
   if (props.ticket.status !== "blocked") return "";
+  if (activeRuns.value.length > 0) return "";
   if (props.ticket.result?.awaitingQA && props.ticket.result.note) return props.ticket.result.note;
   return activity.value?.executionBlock || "";
 });

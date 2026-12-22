@@ -24,6 +24,7 @@ from . import (
     casefiles,
     defect_analysis,
     defects,
+    delivery_selection,
     preflight,
     product_cases,
     retests,
@@ -356,6 +357,41 @@ def routes(same_origin, require_user):
         with errors(), q.transaction(store, True) as db:
             actor = user.get("displayName") or user.get("username") or "QA"
             return q.manual_confirm(db, tid, actor, body.note.strip())
+
+    @api.post("/tickets/{tid}/delivery-selections", status_code=202, dependencies=write)
+    async def create_delivery_selection(
+        tid: int,
+        request: Request,
+        user: CurrentUser,
+        text: Annotated[str, Form(max_length=delivery_selection.MAX_TOTAL_CHARS)] = "",
+        files: list[UploadFile] = File(default=[]),
+    ):
+        store = request.app.state.store
+        uploads = []
+        for upload in files[: delivery_selection.MAX_FILES + 1]:
+            data = await upload.read(delivery_selection.MAX_IMAGE_BYTES + 1)
+            uploads.append((upload.filename or "清单", data))
+        try:
+            created = delivery_selection.create(
+                store, tid, text, uploads, user.get("displayName") or user.get("username") or "QA"
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        request.app.state.delivery_selection.submit(store, created["id"])
+        return created
+
+    @api.get("/tickets/{tid}/delivery-selections/{sid}")
+    def delivery_selection_view(tid: int, sid: int, request: Request, user: CurrentUser):
+        with errors(), q.transaction(request.app.state.store) as db:
+            return delivery_selection.get(db, tid, sid)
+
+    @api.post("/tickets/{tid}/delivery-selections/{sid}/confirm", dependencies=write)
+    def confirm_delivery_selection(tid: int, sid: int, request: Request, user: CurrentUser):
+        store = request.app.state.store
+        with errors(), q.transaction(store, True) as db:
+            return delivery_selection.confirm(
+                store, db, tid, sid, user.get("displayName") or user.get("username") or "QA"
+            )
 
     @api.post("/tickets/{tid}/review/save", dependencies=write)
     def save_approved(tid: int, body: Selection, request: Request):

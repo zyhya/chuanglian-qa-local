@@ -40,7 +40,7 @@ from .execution_reports import KINDS
 from .runner import Runner, import_history, restore_review_confirmations
 from .store import Store, now, public
 from . import chat_execution, chat_executor, issue_evidence, overall_report, regression, ticket_chat
-from . import accounts, casework, casefiles, changes, data_preparation, defects, defect_analysis, environment_accounts, execution_reports, preflight, providers, quality, requirement_qa, review_preflight, roles, skill_library, skill_reports, submitters, workspace_read
+from . import accounts, casework, casefiles, changes, data_preparation, defects, defect_analysis, delivery_selection, environment_accounts, execution_reports, preflight, providers, quality, requirement_qa, review_preflight, roles, skill_library, skill_reports, submitters, workspace_read
 from . import product_datasets, ticket_drafts, stage_usage, data_budget, api_data_library
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -401,7 +401,9 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
             Path(directory or os.getenv("CHUANGLIAN_DATA_DIR", ROOT / ".runtime"))
         )
         app.state.defect_analysis = defect_analysis.AnalysisService()
+        app.state.delivery_selection = delivery_selection.SelectionService()
         await run_in_threadpool(data_budget.recover, store)
+        await run_in_threadpool(delivery_selection.recover, store)
         runner = Runner(store)
         await run_in_threadpool(import_history, store)
         await run_in_threadpool(restore_review_confirmations, store)
@@ -419,6 +421,7 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
             yield
         finally:
             await execution_chat.close()
+            await app.state.delivery_selection.close()
             for task in tasks:
                 task.cancel()
             for task in tasks:

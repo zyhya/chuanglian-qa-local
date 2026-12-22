@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from . import accounts, case_activity, casework, catalog, changes, connections, environment_accounts, progress, providers, requirement_qa
 from . import data_budget, data_preparation, dispatch, quality, defects, defect_analysis, retests, preflight, review_preflight, submitters, roles, execution_resume, ticket_chat, stage_audit
-from . import case_scripts, product_datasets, review_incremental
+from . import case_scripts, product_datasets, review_incremental, delivery_selection
 from . import casefiles, chat_execution, regression, smoke_design, ticket_drafts
 from .casefiles import ticket_file
 from .materials import FILE_COUNT, FILE_LIMIT, TOTAL_LIMIT
@@ -86,6 +86,7 @@ class Store:
             preflight.setup(db)
             review_preflight.setup(db)
             review_incremental.setup(db)
+            delivery_selection.setup(db)
             defect_analysis.setup(db)
             changes.setup(db)
             self.vault = connections.Vault(self.directory, db)

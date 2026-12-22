@@ -6,7 +6,10 @@ import { acceptanceStates, reviewPreflightLabels, ticketStates, ticketStatus, ty
 const props = defineProps<{ ticket: TicketStatusDisplay; qaHref?: string; progress?: StageSnapshot }>();
 const smokeLabels = { passed: "冒烟通过", failed: "冒烟未通过", blocked: "冒烟阻塞" } as const;
 const originalLabel = computed(() => ticketStates[ticketStatus(props.ticket.status, props.ticket.resultSuite)]);
-const reviewPreflight = computed(() => props.ticket.reviewPreflight?.state ?? props.ticket.reviewPreflightState);
+const reviewPreflight = computed(() => {
+  if (props.ticket.status === "queued" || props.ticket.status === "running") return undefined;
+  return props.ticket.reviewPreflight?.state ?? props.ticket.reviewPreflightState ?? undefined;
+});
 const reviewPreflightLabel = computed(() => reviewPreflight.value === "awaiting_start" ? "待执行" : reviewPreflight.value ? reviewPreflightLabels[reviewPreflight.value] : "");
 const qaBadge = computed(() => {
   const { requirementQa, status } = props.ticket;

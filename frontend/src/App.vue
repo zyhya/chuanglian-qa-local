@@ -34,6 +34,7 @@ import TicketDetails from "./TicketDetails.vue";
 import TicketChatDrawer from "./TicketChatDrawer.vue";
 import { demoRegression, demoRegressionOptions, type RegressionInput } from "./regression";
 import ManualExecution from "./ManualExecution.vue";
+import DeliverySelectionModal from "./DeliverySelectionModal.vue";
 import Modal from "./Modal.vue";
 import SubmitterAccounts from "./SubmitterAccounts.vue";
 import RoleManagement from "./RoleManagement.vue";
@@ -378,6 +379,12 @@ const visible = computed<TicketRow[]>(() => demo.value
   ? demoPage.value.map(t => ({ ...t, status: t.executionStatus, agentName: t.execution?.agentName,
       acceptance: demoAcceptanceRows.value.get(t.id) }))
   : real.value);
+const selectionDemoTicket = computed(() => demo.value && selectionTicket.value
+  ? demoRecords.value.find(ticket => ticket.id === selectionTicket.value!.id) : undefined);
+function deliverySelectionExecuted() {
+  listRefresh.value++;
+  if (selectedId.value) detailRefresh.value++;
+}
 watch(selected, t => {
   if (demoPersonal.value && t) demoOwner.value = t.owner;
 });
@@ -891,6 +898,7 @@ function notify(text: string, type: "success" | "error" = "success") {
 }
 const retrying = ref(new Set<number>());
 const manualTicket = ref<TicketRow | null>(null);
+const selectionTicket = ref<TicketRow | null>(null);
 const stopConfirmation = ref<TicketRow | null>(null);
 const chatTicket = ref<TicketRow | null>(null);
 const chatDemoTicket = computed(() => demo.value && chatTicket.value
@@ -1609,6 +1617,8 @@ async function logout() {
               :aria-label="'唤起小测 ' + ticket.title" @click.stop="chatTicket = ticket">唤起小测</button>
             <a v-if="ticket.reviewPreflightState && ticket.reviewPreflightState !== 'checking'" class="text-btn"
               :href="`#${space}/${demoPersonal ? 'my-tickets' : 'tickets'}/${ticket.id}`" @click.stop>{{ ticket.reviewPreflightState === 'awaiting_start' ? '开始测试' : '查看执行前检查' }}</a>
+            <button v-if="ticket.reviewPreflightState === 'awaiting_start'" type="button" class="text-btn"
+              :aria-label="'按提测清单选测 ' + ticket.title" @click.stop="selectionTicket = ticket">清单选测</button>
             <button v-if="!demoPersonal && !ticket.reviewPreflightState && !canStop(ticket) && ticket.status !== 'running' && ticket.status !== 'queued'"
               class="text-btn" :disabled="retrying.has(ticket.id) || stopping.has(ticket.id) || loading"
               :aria-label="'手动执行 ' + ticket.title" @click.stop="manualTicket = ticket">手动执行</button>
@@ -1622,7 +1632,7 @@ async function logout() {
           :execution-chat-allowed="demo || user?.role === 'superadmin'"
           :personal="demoPersonal ? { listHref: '#demo/my-tickets', backLabel: '我的提测', ticketHref: '#demo/my-tickets/' + selected.id, questionsOnly: false, fromInbox: false } : undefined"
           @repeat="start(selected)" @refresh-ticket="refreshTicketDetail" @repository-saved="repositorySaved"
-          @start-demo="startDemoTicketTesting(selected)" />
+          @start-demo="startDemoTicketTesting(selected)" @select-delivery="selectionTicket = selected" />
         <TicketForm v-if="form && (demo || catalogReady)" :key="submissionDraftKey + '/' + resumeDraft + '/' + selectedDraftId"
           :space="space" :initial="initial" :draft-key="submissionDraftKey" :resume-draft="resumeDraft" :draft-id="selectedDraftId"
           :catalog="catalog" :runner-profiles="demo ? undefined : runner.profiles" :agent-options="workspaceCapabilities.agentOptions"
@@ -1655,6 +1665,8 @@ async function logout() {
         </button>
       </footer>
     </Modal>
+    <DeliverySelectionModal v-if="selectionTicket" :key="space + selectionTicket.id" :ticket-id="selectionTicket.id"
+      :space="space" :demo-ticket="selectionDemoTicket" @close="selectionTicket = null" @executed="deliverySelectionExecuted" />
     <ManualExecution v-if="manualTicket" :key="space + manualTicket.id" :ticket="manualTicket" :space="space" :load="loadExecutionOptions"
       :regress="createRegression" :execute="retryTicket" @close="manualTicket = null" />
     <div v-if="toast" class="toast" :class="{ 'toast-error': toast.type === 'error' }"
