@@ -91,7 +91,7 @@ function clearFilters() {
   filter.value = "all";
 }
 function actuallyRunning(ticket: TicketRow) {
-  return ticket.status === "running" && ticket.reviewPreflightState !== "awaiting_start";
+  return ticket.status === "running";
 }
 </script>
 

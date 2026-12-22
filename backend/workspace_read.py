@@ -211,9 +211,16 @@ def tickets(store, page, size, search, status, reports, *, product_id=None, vers
         if include_progress and items:
             manage = submitter_id is None
             snapshots = progress.list_snapshots(db, ids, runs=store.directory / "runs", include_internal_notes=manage)
+            active_batches = {
+                row["ticket_id"] for row in db.execute(
+                    """SELECT DISTINCT ticket_id FROM case_runs
+                       WHERE status IN ('queued','running') AND ticket_id IN (SELECT value FROM json_each(?))""",
+                    (json.dumps(ids),),
+                )
+            }
             targets = casework.stop_targets(db, ids) if manage else {}
             for item in items:
-                if state := item.get("reviewPreflightState"):
+                if (state := item.get("reviewPreflightState")) and item["id"] not in active_batches:
                     detail = ("用例已评审。开发交付后点击开始测试，通过检查再准备数据并执行。"
                               if state == "awaiting_start" else
                               "两轮用例评审已通过。执行前检查通过后将继续原批次。")

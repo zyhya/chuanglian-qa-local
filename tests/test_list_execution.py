@@ -77,6 +77,43 @@ async def test_data_preparation_followup_shows_progress_without_replacing_smoke_
 
 
 @pytest.mark.anyio
+async def test_partial_execution_shows_active_batch_progress_before_awaiting_start(platform):
+    _, store = platform
+    project = store.save_entry("projects", {"name": "部分执行进度", "enabled": True})
+    tid = store.create(str(uuid4()), fields(project))["id"]
+    _, lease = store.claim()
+    store.finish(tid, lease, "blocked", {
+        "note": "已评审，等待整单或部分交付测试。", "files": [],
+        "reviewPreflight": {"state": "awaiting_start", "revision": "fixture", "checks": []},
+    }, {})
+    definition = {"用例编号": "A1", "用例标题": "部分执行用例", "备注": ""}
+    with transaction(store, True) as db:
+        run_id = db.execute(
+            """INSERT INTO case_runs(ticket_id,request_key,mode,status,selection,definitions,created,updated,note)
+               VALUES(?,?,?,?,?,?,?,?,?)""",
+            (tid, "partial-selection-fixture", "execute", "running", '["A1"]',
+             json.dumps([definition], ensure_ascii=False), now(), now(), "已启动测试数据准备"),
+        ).lastrowid
+
+    row = list_row(store, tid)
+    assert row["status"] == "running" and row["reviewPreflightState"] == "awaiting_start"
+    assert row["progress"]["stage"] == "测试数据准备"
+    assert row["progress"]["summary"] == "已就绪 0/1 条"
+    assert row["progress"]["metric"] == {"completed": 0, "total": 1, "unit": "条"}
+
+    with transaction(store, True) as db:
+        db.execute("UPDATE case_runs SET status='queued',note='' WHERE id=?", (run_id,))
+    queued = list_row(store, tid)
+    assert queued["status"] == "queued" and queued["progress"]["stage"] == "等待执行"
+
+    with transaction(store, True) as db:
+        db.execute("UPDATE case_runs SET status='passed' WHERE id=?", (run_id,))
+    idle = list_row(store, tid)
+    assert idle["status"] == "queued"
+    assert idle["progress"]["stage"] == "用例已评审，待开始测试"
+
+
+@pytest.mark.anyio
 async def test_final_progress_uses_one_report_scope(platform):
     _, store = platform
     project = store.save_entry("projects", {"name": "回归进度", "enabled": True})
