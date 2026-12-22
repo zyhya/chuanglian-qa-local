@@ -205,8 +205,14 @@ def options(db, tid, directory):
         if not reason and not handoff.get("manualRegression"):
             handoff["description"] = "保留已核实的回归结果，只执行剩余用例。"
     target_ref = "m" + primary[1:] if handoff.get("manualRegression") else ref
-    return {"target": target_token(db, tid, target_ref, row["updated"]), "label": label, "status": row["status"],
-            "canResume": not reason, "reason": reason, "active": active, "smokeRetry": smoke, **handoff}
+    result = {"target": target_token(db, tid, target_ref, row["updated"]), "label": label, "status": row["status"],
+              "canResume": not reason, "reason": reason, "active": active, "smokeRetry": smoke, **handoff}
+    if (result["canResume"] and not result.get("preflight") and batch
+            and row["mode"] == "execute" and quality.requires_review(db, tid)):
+        payload = json.loads(ticket["payload"])
+        if payload.get("productId"):
+            result["preflight"] = preflight_fields(payload)
+    return result
 
 
 def source_directory(db, tid, ref):

@@ -226,6 +226,46 @@ if not task:
 
 
 @pytest.mark.anyio
+async def test_reviewed_batch_continue_includes_preflight_form(platform, monkeypatch):
+    from backend import quality
+
+    _, store = platform
+    project = store.save_entry("projects", {"name": "续跑预检", "enabled": True})
+    config = product_scope(store, project, "https://fixture.example.test")
+    tid = store.create(str(uuid4()), fields(project) | config | {"agentId": 1, "suite": "regression"})["id"]
+    _, lease = store.claim()
+    store.finish(tid, lease, "blocked", {
+        "note": "等待继续", "files": [],
+        "reviewPreflight": {"state": "awaiting_start", "revision": "fixture", "checks": []},
+    }, {})
+    definitions = [{"用例编号": code, "用例标题": code} for code in ("A1", "A2")]
+    with quality.transaction(store, True) as db:
+        db.execute(
+            """INSERT INTO case_runs(ticket_id,request_key,mode,status,selection,definitions,outcomes,created,updated,note)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (tid, "incomplete", "execute", "failed", '["A1","A2"]',
+             json.dumps(definitions, ensure_ascii=False),
+             json.dumps([{"case_id": "A1", "status": "已通过"}], ensure_ascii=False),
+             now() - 1, now(), "已通过 1，待执行 1。"),
+        )
+    record_preflight(store, tid)
+    monkeypatch.setattr(quality, "requires_review", lambda db, ticket: True)
+    choice = store.execution_options(tid)
+    assert choice["canResume"] is True
+    assert choice["preflight"] == {
+        "projectId": project["id"], "productId": config["productId"], "agentId": 1,
+        "environments": [{"id": config["environmentIds"][0], "name": "测试端"}],
+    }
+    with store.connect() as db:
+        from backend import preflight
+        preflight_fields = choice["preflight"]
+        assert preflight.require(
+            db, preflight_fields["projectId"], preflight_fields["productId"],
+            [env["id"] for env in preflight_fields["environments"]], preflight_fields["agentId"],
+        )
+
+
+@pytest.mark.anyio
 async def test_legacy_design_batch_resumes_existing_draft(platform):
     _, store = platform
     tid = ticket(store)
