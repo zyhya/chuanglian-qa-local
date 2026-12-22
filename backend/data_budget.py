@@ -147,9 +147,25 @@ def sync(db, bid, path, *, finish=False):
 
 def listing(db, ticket):
     result = []
+    definitions = quality.working_definitions(db, ticket)
     for row in db.execute("SELECT * FROM qa_data_budgets WHERE ticket=? ORDER BY created DESC LIMIT 30", (ticket,)):
         item = dict(row)
-        item["items"] = json.loads(item["items"])
+        plan_items = json.loads(item["items"])
+        for plan_item in plan_items:
+            definition = definitions.get(plan_item.get("case"), {})
+            requirements = definition.get("测试数据方案") or []
+            if isinstance(requirements, str):
+                try:
+                    requirements = json.loads(requirements)
+                except ValueError:
+                    requirements = []
+            requirement = next((
+                value for value in requirements if isinstance(value, dict) and value.get("key") == plan_item.get("key")
+            ), {}) if isinstance(requirements, list) else {}
+            plan_item["caseTitle"] = str(definition.get("用例标题") or plan_item.get("case") or "")
+            plan_item["dataNeed"] = str(requirement.get("condition") or requirement.get("prepare") or "")
+            plan_item["dataMethod"] = str(requirement.get("prepare") or "")
+        item["items"] = plan_items
         item.pop("ledger_path", None)
         item["reconciliations"] = [dict(o) for o in db.execute(
             "SELECT * FROM qa_data_reconciliations WHERE budget=? ORDER BY at DESC", (row["id"],))]

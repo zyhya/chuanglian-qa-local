@@ -95,6 +95,23 @@ def test_automatic_budget_is_cumulative_and_restart_holds_unknown(store, monkeyp
         assert budget.totals(db, 1) == 30
 
 
+def test_budget_listing_exposes_readable_case_and_data_requirements(store):
+    definition = {
+        "用例编号": "C1", "用例标题": "创建订单并核对收款流水",
+        "测试数据方案": [{"key": "order", "mode": "create", "condition": "需要一笔可创建订单的专用测试数据"}],
+    }
+    with quality.transaction(store, True) as db:
+        db.execute(
+            "INSERT INTO ticket_cases(ticket_id,code,definition,outcome) VALUES(?,?,?,NULL)",
+            (1, "C1", json.dumps(definition, ensure_ascii=False)),
+        )
+        budget.create(db, 1, [{"id": "C1:order", "case": "C1", "key": "order", "mode": "create", "maximum": 1}])
+    with quality.transaction(store) as db:
+        item = budget.listing(db, 1)["plans"][0]["items"][0]
+    assert item["caseTitle"] == "创建订单并核对收款流水"
+    assert item["dataNeed"] == "需要一笔可创建订单的专用测试数据"
+
+
 def test_defer_does_not_create_or_continue(store):
     with quality.transaction(store, True) as db:
         bid = budget.create(db, 1, [{"id": "A", "maximum": 101}])
