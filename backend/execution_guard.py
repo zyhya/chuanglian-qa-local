@@ -146,7 +146,8 @@ class Guard:
     def snapshot(self):
         files = {}
         for pattern in ('reports/*/*/execution_result.json', 'reports/*/*/test_data_register.json',
-                        'projects/*/artifacts/*.json', 'workflow_state.json'):
+                        'projects/*/artifacts/*.json', 'workflow_state.json',
+                        '*.py', '*.js', '*.mjs', '*.sh', '*.json', 'tests/**/*.py'):
             for path in self.root.glob(pattern):
                 try:
                     if path.resolve().is_relative_to(self.root.resolve()):

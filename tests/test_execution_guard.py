@@ -177,6 +177,17 @@ async def test_selected_batch_automatically_continues_only_pending_cases(tmp_pat
     }
 
 
+def test_guard_treats_edited_automation_script_as_new_progress(tmp_path):
+    guard = execution_guard.Guard(Store(tmp_path / "store"), 1, 0, stage_config.get("regression"), tmp_path)
+    script = tmp_path / "login.py"
+    script.write_text("attempt = 1\n")
+    first = guard.snapshot()
+    assert script in first
+    script.write_text("attempt = 2\n")
+    script.touch()
+    assert guard.snapshot() != first
+
+
 def test_independent_coverage_and_helpers(monkeypatch):
     contract = {'units': [{'id': 'a'}]}
     rows = [{'用例编号': 'A'}]
