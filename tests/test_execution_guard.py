@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from backend import coverage_audit, execution_guard, qa_runtime, regression_run, stage_audit, stage_config
+from backend import casefiles, coverage_audit, execution_guard, qa_runtime, regression_run, stage_audit, stage_config
 from backend.store import Store
 
 
@@ -130,6 +130,51 @@ async def test_groups_verify_prior_evidence(tmp_path):
 
     await regression_run.execute_groups(tmp_path, batch, plan, todo, [], 'test', invoke, lambda: None, 2)
     assert calls == [['A', 'B'], ['C']]
+
+
+@pytest.mark.anyio
+async def test_selected_batch_automatically_continues_only_pending_cases(tmp_path, monkeypatch):
+    monkeypatch.setenv("CHUANGLIAN_AUTO_CONTINUE_ROUNDS", "3")
+    batch = tmp_path / "reports" / "qa-1" / "selected"
+    batch.mkdir(parents=True)
+    definitions = [{"用例编号": code, "用例标题": code} for code in "ABC"]
+    plan = dict(project_id="qa-1", run_id="selected", cases=[
+        dict(case_id=code, executor="codex-computer-use") for code in "ABC"
+    ])
+    regression_run.write(batch, "execution_manifest.json", plan)
+    (batch / "A.txt").write_text("A ok")
+    regression_run.write(batch, "execution_result.json", {
+        "project_id": "qa-1", "run_id": "selected", "cases": [
+            dict(case_id="A", status="已通过", actual_result="A 实测", expected_result="A 预期", evidence=["A.txt"]),
+        ],
+    })
+    calls = []
+
+    async def invoke(text, log_prefix=None, phase_label=None):
+        selected = json.loads((tmp_path / "selected-cases.json").read_text(encoding="utf-8"))
+        codes = [row["用例编号"] for row in selected]
+        calls.append((codes, log_prefix))
+        rows = []
+        if len(calls) == 1:
+            rows.append(dict(case_id="B", status="阻塞", reason="当前缺少专用样本"))
+            rows.append(dict(case_id="C", status="待执行", reason="本轮尚未开始"))
+        else:
+            (batch / "C.txt").write_text("C ok")
+            rows.append(dict(case_id="C", status="已通过", actual_result="C 实测", expected_result="C 预期", evidence=["C.txt"]))
+        regression_run.write(batch, "execution_result.json", {
+            "project_id": "qa-1", "run_id": "selected", "cases": rows,
+        })
+
+    remaining = []
+    await regression_run.execute_until_complete(
+        tmp_path, batch, plan, definitions, "执行清单", invoke, lambda: None, remaining.append,
+    )
+    assert calls == [(["B", "C"], None), (["C"], "auto-continue-1")]
+    assert remaining == [["B", "C"], ["C"]]
+    checked = casefiles.scoped_results(tmp_path, plan)
+    assert {row["case_id"]: row["status"] for row in checked["rows"]} == {
+        "A": "已通过", "B": "阻塞", "C": "已通过",
+    }
 
 
 def test_independent_coverage_and_helpers(monkeypatch):

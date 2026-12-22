@@ -2293,7 +2293,24 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     elif remaining_cases:
                         await invoke(instructions)
                 elif not (selected_preparation and not todo):
-                    await invoke(instructions, review_only=bool(task and task["mode"] == "design"))
+                    if task and task["mode"] == "execute" and manifest:
+                        selected_batch = root / "reports" / project / manifest["run_id"]
+                        async def auto_continue_invoke(text, log_prefix=None, phase_label=None):
+                            await invoke(text, log_prefix=log_prefix, phase_label=phase_label)
+                            if process is not None and process.returncode not in (0, None):
+                                raise requirement_qa.ExecutionBlocked("自动续跑执行器异常结束，请核对已回传结果。")
+
+                        def update_remaining(codes):
+                            if job.get("caseTask") is not None:
+                                job["caseTask"]["remainingCaseIds"] = codes
+                                write_submission()
+
+                        await regression_worker.execute_until_complete(
+                            root, selected_batch, manifest, task["cases"], instructions,
+                            auto_continue_invoke, check_execution_stage, update_remaining,
+                        )
+                    else:
+                        await invoke(instructions, review_only=bool(task and task["mode"] == "design"))
             if task and task["mode"] == "design" and config["pageDriver"] != "playwright" and not job.get("reviewDesktop", True) and (root/"review-needs-desktop.txt").is_file():
                 dispatch.request_desktop(self.store, job["id"], task["id"], lease, now())
                 return
@@ -2499,6 +2516,8 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
             )
             raise
         except Exception as e:
+            if not isinstance(e, requirement_qa.ExecutionBlocked):
+                logging.getLogger(__name__).exception("任务 %s 执行异常", job["id"])
             await halt()
             if isinstance(e, requirement_qa.ExecutionBlocked):
                 with suppress(ValueError, OSError, KeyError, TypeError):

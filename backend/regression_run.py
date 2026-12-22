@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import os
 import shutil
 import tempfile
 from itertools import groupby
@@ -145,6 +146,103 @@ async def execute_groups(root, batch, plan, todo, kept, instructions, invoke, ch
             raise ExecutionBlocked("本组用例缺少有效结果、超出范围或已核验结果被修改，请核对后继续。")
         frozen = actual
         execution_resume.write_results(batch, plan["project_id"], run, list(actual.values()), {})
+
+
+async def execute_until_complete(root, batch, plan, definitions, instructions, invoke, check, on_pending=None):
+    """Continue a selected batch when a model exits normally with cases still pending."""
+    run = plan["run_id"]
+    try:
+        maximum = max(1, min(20, int(os.getenv("CHUANGLIAN_AUTO_CONTINUE_ROUNDS", "6"))))
+    except ValueError:
+        maximum = 6
+    try:
+        max_stalls = max(1, min(3, int(os.getenv("CHUANGLIAN_AUTO_CONTINUE_STALLS", "1"))))
+    except ValueError:
+        max_stalls = 1
+    planned = [row["case_id"] for row in plan["cases"]]
+    definitions_by_code = {str(row["用例编号"]): row for row in definitions}
+
+    def measured():
+        result = casefiles.scoped_results(root, plan, partial=True) or {}
+        return {
+            row["case_id"]: row for row in result.get("rows", [])
+            if row.get("status") != "待执行"
+        }
+
+    frozen = measured()
+    write_results = lambda: execution_resume.write_results(
+        batch, plan["project_id"], run, [frozen[code] for code in planned if code in frozen], {}
+    )
+    write_results()
+    continuations = 0
+    stalls = 0
+    turn = 0
+    stop_reason = ""
+    while True:
+        pending = [code for code in planned if code not in frozen]
+        if not pending:
+            break
+        pending_definitions = [definitions_by_code[code] for code in pending if code in definitions_by_code]
+        if len(pending_definitions) != len(pending):
+            stop_reason = "执行清单缺少部分用例定义，无法自动续跑。"
+            break
+        write(root, "selected-cases.json", pending_definitions)
+        if on_pending:
+            on_pending(pending)
+        check()
+        evidence = locked_files(batch, frozen.values())
+        nodes = {row["pytest_nodeid"] for row in frozen.values() if row.get("pytest_nodeid")}
+        if turn == 0:
+            prompt_text = instructions
+            log_prefix, phase_label = None, None
+        else:
+            prompt_text = instructions + f"""
+
+平台检测到上一轮正常结束后仍有 {len(pending)} 条用例待执行，现自动发起第 {turn} 轮续跑。
+重新读取 selected-cases.json，它只包含本轮剩余编号。保留 execution_result.json 和证据中已经通过、未通过、阻塞的结论，不重复操作这些用例。
+仅对本轮清单中的编号实际执行并逐条回传；有进展后可以正常结束本轮，平台会继续下发仍未完成的编号。不要为了结束回合而把尚未实际执行的用例标为通过或阻塞。
+"""
+            log_prefix = f"auto-continue-{turn}"
+            phase_label = f"测试执行自动续跑 #{turn}"
+        with tempfile.TemporaryDirectory() as archive:
+            junit = casefiles.local_file(batch, batch / "junit.xml")
+            if nodes and junit:
+                shutil.copyfile(junit, Path(archive) / "junit.xml")
+            try:
+                await invoke(prompt_text, log_prefix=log_prefix, phase_label=phase_label)
+            finally:
+                if nodes and junit and casefiles.local_file(batch, batch / "junit.xml"):
+                    execution_resume.merge_junit(Path(archive), batch, nodes)
+        check()
+        if casefiles.read_doc(root, batch / "execution_manifest.json") != plan or locked_files(batch, frozen.values()) != evidence:
+            raise ExecutionBlocked("自动续跑更改了原执行清单或已核实证据，请核对后继续。")
+        actual = measured()
+        if any(code in actual and actual[code] != row for code, row in frozen.items()):
+            raise ExecutionBlocked("自动续跑修改了已登记的执行结论，请核对后继续。")
+        before = len(frozen)
+        for code, row in actual.items():
+            if code not in frozen:
+                frozen[code] = row
+        write_results()
+        progress = len(frozen) - before
+        stalls = 0 if progress else stalls + 1
+        turn += 1
+        if all(code in frozen for code in planned):
+            break
+        if stalls >= max_stalls:
+            stop_reason = f"自动续跑连续 {stalls} 轮没有新增完成用例"
+            break
+        if turn > maximum:
+            stop_reason = f"自动续跑已达到 {maximum} 轮上限"
+            break
+    if stop_reason:
+        pending = [code for code in planned if code not in frozen]
+        for code in pending:
+            frozen[code] = {
+                "case_id": code, "status": "阻塞",
+                "reason": f"{stop_reason}，仍有 {len(pending)} 条待执行。请人工继续原批次或拆分后重试。",
+            }
+        write_results()
 
 
 async def execute(root, job, definitions, instructions, invoke, stage, previous, checkpoints, manual, check, *,
