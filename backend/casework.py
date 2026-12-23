@@ -6,7 +6,7 @@ from hashlib import sha256
 from contextlib import closing
 from .casefiles import ticket_file
 from .coverage_audit import execution_deferred
-from . import catalog, data_preparation, requirement_qa, quality, preflight, defects, ticket_functions
+from . import catalog, data_preparation, requirement_qa, quality, preflight, defects, manual_issues, ticket_functions
 
 
 def setup(db):
@@ -66,6 +66,7 @@ def setup(db):
     if "scope_label" not in run_columns:
         db.execute("ALTER TABLE case_runs ADD COLUMN scope_label TEXT NOT NULL DEFAULT ''")
     defects.setup(db)
+    manual_issues.setup(db)
     quality.setup(db)
 
 

@@ -28,6 +28,8 @@ export type Outcome = {
   resolution?: string;
   manual_pass?: { issue?: string; actor?: string; at?: number; remark: string }[];
   manualAcceptance?: { runId: string; recordedAt: number; reason: string };
+  manual?: boolean;
+  issue?: string;
 };
 export type Case = {
   id: string;

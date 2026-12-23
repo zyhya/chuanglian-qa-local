@@ -5,6 +5,7 @@ import {
   actionNames,
   batchIssueActions,
   dismissedFrom,
+  issueActionsFor,
   issueActions,
   issueStates,
   reopenState,
@@ -188,7 +189,7 @@ function open(i: Issue, action: string) {
   notice.value = error.value = "";
   if (
     action !== "detail" &&
-    (p.readOnly || !issueActions[i.state]?.includes(action))
+    (p.readOnly || !issueActionsFor(i).includes(action))
   )
     return;
   if (["retest", "again"].includes(action)) {
@@ -213,7 +214,7 @@ async function save() {
   if (!i || busy.value || p.readOnly) return;
   if (
     issue.value?.revision !== i.revision ||
-    !issueActions[i.state]?.includes(mode.value)
+    !issueActionsFor(i).includes(mode.value)
   ) {
     error.value = "缺陷已更新，请关闭窗口后重新操作";
     return;
@@ -235,6 +236,7 @@ async function save() {
           confirm: "已确认，等待分配",
           assign: "已分配给 " + data.handler,
           handle: "已登记修复，等待测试人员发起复测",
+          manualVerify: "已登记人工复测通过，等待关闭",
           close: "已关闭",
           dismiss: "已按非缺陷关闭",
           reopen: "已重新打开",
@@ -411,6 +413,8 @@ async function download(xlsx: boolean) {
             <span :class="['defect-status', i.state]">{{
               issueStates[i.state]
             }}</span>
+            <small v-if="i.manualCase" class="manual-label">手动用例</small>
+            <small v-else-if="i.manual" class="manual-label">手工登记</small>
             <small v-if="dismissedFrom(i)" class="dismissed-label"
               >非缺陷</small
             >
@@ -423,7 +427,7 @@ async function download(xlsx: boolean) {
           <td v-if="!readOnly">
             <div class="defect-actions">
               <button
-                v-for="action in issueActions[i.state]"
+                v-for="action in issueActionsFor(i)"
                 :key="action"
                 class="text-btn"
                 :class="{ danger: action === 'dismiss' }"
@@ -551,8 +555,12 @@ async function download(xlsx: boolean) {
                     (s) =>
                       s.code +
                       "（" +
-                      (book.reports.find((r) => r.ref === s.ref)?.label ||
-                        s.ref) +
+                      (s.manualCase
+                        ? "手动执行"
+                        : s.manual
+                          ? "手工登记"
+                          : book.reports.find((r) => r.ref === s.ref)?.label ||
+                            s.ref) +
                       "）",
                   )
                   .join("、") || "—"
@@ -640,6 +648,15 @@ async function download(xlsx: boolean) {
               maxlength="2000"
               placeholder="选填"
             />
+          </label>
+        </template>
+        <template v-if="mode === 'manualVerify'">
+          <p>
+            确认已按原缺陷场景完成人工复测且结果通过？提交后缺陷进入「待关闭」，关联手动用例更新为「已通过」。
+          </p>
+          <label class="field">复测备注（选填）
+            <textarea v-model.trim="form.remark" maxlength="2000" rows="3"
+              placeholder="填写复测环境、验证结果或补充说明" />
           </label>
         </template>
         <template v-if="mode === 'handle'">
@@ -913,7 +930,8 @@ async function download(xlsx: boolean) {
 }
 .defect-bulk-tools { flex-wrap: wrap; }
 .bulk-defect-list { max-height: 180px; overflow: auto; margin: 0; padding-left: 22px; }
-.dismissed-label {
+.dismissed-label,
+.manual-label {
   display: block;
   color: var(--secondary);
   margin: 4px 0 0 10px;

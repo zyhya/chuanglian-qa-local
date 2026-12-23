@@ -13,6 +13,7 @@ defineProps<{
   catalog: Catalog;
   revisions: Record<string, string>;
   readOnly?: boolean;
+  canReportDefect?: boolean;
 }>();
 const mode = ref<"execute" | "review">("execute");
 </script>
@@ -28,7 +29,8 @@ const mode = ref<"execute" | "review">("execute");
     </header>
     <KeepAlive>
       <CaseWorkspace v-if="mode === 'execute' || !ticket.productId"
-        :space="space" :ticket="ticket" :revisions="revisions" view="cases" :reports="[]" report-error="" :read-only="readOnly" @review="mode = 'review'" />
+        :space="space" :ticket="ticket" :revisions="revisions" view="cases" :reports="[]" report-error=""
+        :read-only="readOnly" :can-report-defect="canReportDefect" @review="mode = 'review'" />
       <CaseReview v-else :catalog="catalog" :ticket="ticket" :space="space"
         :revision="[revisions.review, revisions.questions, revisions.cases, ticket.status].join('/')" />
     </KeepAlive>

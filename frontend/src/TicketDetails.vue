@@ -174,7 +174,8 @@ function href(k: TicketSection) {
           <RequirementQuestions v-else :space="space" :ticket="ticket" :submitter="!!personal"
             @refresh-ticket="$emit('refreshTicket')" />
         </section>
-        <TicketCases v-else-if="section === 'cases'" :read-only="!!personal" :space="space" :ticket="ticket" :catalog="catalog" :revisions="revisions" />
+        <TicketCases v-else-if="section === 'cases'" :read-only="!!personal"
+          :can-report-defect="!personal || !personal.questionsOnly" :space="space" :ticket="ticket" :catalog="catalog" :revisions="revisions" />
         <TicketChat v-else-if="section === 'ai'" :space="space" :ticket-id="ticket.id"
           :demo-ticket="space === 'demo' ? ticket : undefined" :personal="!!personal" :execution-allowed="executionChatAllowed" />
         <CaseWorkspace v-else :space="space" :ticket="ticket" :revisions="revisions" :view="section"

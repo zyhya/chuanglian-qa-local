@@ -35,6 +35,7 @@ PERSONAL_TICKET_READS = {
     "/api/files/{ticket_id}/{kind}",
 }
 PERSONAL_DEFECT_POSTS = {
+    "/api/tickets/{tid}/manual-issues",
     "/api/tickets/{tid}/issues/{iid}",
     "/api/tickets/{tid}/issues/batch",
     "/api/tickets/{tid}/issues/{iid}/analyses",

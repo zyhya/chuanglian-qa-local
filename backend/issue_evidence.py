@@ -79,6 +79,14 @@ def manifest(db, tid, iid):
             source["ref"],
             json.loads(value) if source["kind"] in ("array", "object") else value,
         )
+    for attachment in db.execute(
+        "SELECT path,name FROM qa_issue_evidence WHERE issue=? AND ticket=? ORDER BY rowid",
+        (iid, tid),
+    ):
+        add(ref, attachment["path"])
+        for file in files.values():
+            if file["path"] == attachment["path"]:
+                file["name"] = attachment["name"]
     return files
 
 
@@ -101,6 +109,12 @@ def locations(store, db, tid, ref):
 def load(store, tid, iid, key):
     with quality.transaction(store) as db:
         entry = manifest(db, tid, iid)[key]
+        stored = db.execute(
+            "SELECT media_type,data FROM qa_issue_evidence WHERE ticket=? AND issue=? AND path=?",
+            (tid, iid, entry["path"]),
+        ).fetchone()
+        if stored:
+            return entry, bytes(stored["data"]), stored["media_type"]
         location = locations(store, db, tid, entry["ref"])
     with batch_reader(*location) as read:
         data = read(entry["path"], MAX_BYTES)

@@ -12,6 +12,7 @@ from . import (
     roles,
     submitters,
 )
+from . import manual_issues
 from . import quality as q
 from .coverage_audit import execution_deferred
 
@@ -223,9 +224,17 @@ def dossier(db, tid):
             )
         ]
         sources = [
-            dict(ref=s["ref"], code=s["code"])
+            dict(
+                ref=s["ref"],
+                code=s["code"],
+                manual=bool(s["manual"]),
+                manualCase=bool(s["manualCase"]),
+            )
             for s in db.execute(
-                "SELECT ref,code FROM qa_issue_sources WHERE issue=? ORDER BY rowid",
+                """SELECT ref,code,
+                          coalesce(json_extract(snapshot,'$.manual'),0) manual,
+                          coalesce(json_extract(snapshot,'$.manualCase'),0) manualCase
+                   FROM qa_issue_sources WHERE issue=? ORDER BY rowid""",
                 (r["id"],),
             )
         ]
@@ -245,6 +254,8 @@ def dossier(db, tid):
                 external=r["external"],
                 record=json.loads(r["record"]),
                 sources=sources,
+                manual=any(source["manual"] for source in sources),
+                manualCase=any(source["manualCase"] for source in sources),
             )
         )
     primary = q.primary_ref(db, tid)
@@ -288,6 +299,16 @@ def settle(db, tid=None):
         defects.transition(
             db, issue, "系统", "result", state, f"复测 #{run['id']} · {note}"
         )
+        if state == "verified" and db.execute(
+            """SELECT 1 FROM qa_issue_sources
+               WHERE issue=? AND json_extract(snapshot,'$.manual')=1
+                 AND coalesce(json_extract(snapshot,'$.manualCase'),0)=0 LIMIT 1""",
+            (issue["id"],),
+        ).fetchone():
+            manual_issues.sync_manual_cases(
+                db, issue["ticket"], issue["id"], passed=True,
+                remark=f"复测 #{run['id']} 通过",
+            )
 
 
 def check_revision(issue, revision):
@@ -321,12 +342,18 @@ def change_issue(db, tid, iid, body, actor):
         "assign": ("open", "assigned"),
         "handle": ("assigned",),
         "close": ("verified",),
+        "manualVerify": ("ready",),
         "dismiss": ("draft", "open", "assigned", "ready", "verified"),
         "reopen": ("closed",),
         "save": ("draft",),
     }
     if state not in allowed[action]:
         raise ValueError("当前缺陷状态不允许此操作，请刷新后重试")
+    manual_only = manual_issues.is_manual_issue(db, iid)
+    if action == "manualVerify" and not manual_only:
+        raise ValueError("自动执行用例请发起复测")
+    if action == "manualVerify" and state != "ready":
+        raise ValueError("当前缺陷状态不允许人工复测")
     changes = {}
     if action in ("confirm", "save"):
         values = json.loads(issue["record"])
@@ -394,16 +421,27 @@ def change_issue(db, tid, iid, body, actor):
         if changes["fix_version"]:
             detail += " · 修复版本 " + changes["fix_version"]
     elif action == "close":
-        latest = latest_retest(db, iid)
-        if (
-            not latest
-            or not all_originals_passed(db, iid, latest)
-            or any(g["status"] in ("queued", "running") for g in latest["groups"])
-        ):
-            raise ValueError("原缺陷的必跑用例尚未全部通过")
-        state, detail = "closed", "确认复测结果并关闭缺陷"
+        if manual_only:
+            latest = db.execute(
+                "SELECT action FROM qa_issue_events WHERE issue=? ORDER BY id DESC LIMIT 1",
+                (iid,),
+            ).fetchone()
+            if not latest or latest["action"] != "manualVerify":
+                raise ValueError("请先登记人工复测通过")
+            state, detail = "closed", "确认人工复测结果并关闭缺陷"
+        else:
+            latest = latest_retest(db, iid)
+            if (
+                not latest
+                or not all_originals_passed(db, iid, latest)
+                or any(g["status"] in ("queued", "running") for g in latest["groups"])
+            ):
+                raise ValueError("原缺陷的必跑用例尚未全部通过")
+            state, detail = "closed", "确认复测结果并关闭缺陷"
     elif action == "dismiss":
         state, detail = "closed", "直接关闭（非缺陷）"
+    elif action == "manualVerify":
+        state, detail = "verified", "人工复测通过（手动执行用例）"
     else:
         state, detail = ("assigned" if issue["handler"] else "open"), "重新打开缺陷"
         last = db.execute(
@@ -420,6 +458,10 @@ def change_issue(db, tid, iid, body, actor):
     if body.remark.strip():
         detail += " · 备注 " + body.remark.strip()
     defects.transition(db, issue, actor, action, state, detail, **changes)
+    if manual_only and action == "manualVerify":
+        manual_issues.sync_manual_cases(db, tid, iid, passed=True, remark=body.remark)
+    elif manual_only and action == "reopen":
+        manual_issues.sync_manual_cases(db, tid, iid, passed=False)
 
 
 def start(store, db, tid, iid, body, actor):
@@ -440,6 +482,8 @@ def start(store, db, tid, iid, body, actor):
         "SELECT 1 FROM qa_issue_sources WHERE issue=?", (iid,)
     ).fetchone():
         raise ValueError("缺少关联的原失败用例，无法复测")
+    if manual_issues.is_manual_issue(db, iid):
+        raise ValueError("该缺陷关联手动执行用例，请由测试人员登记人工复测通过")
     if active_blocks_retest(db, tid):
         raise ValueError("本单已有任务，请等待完成")
     blocked = requirement_qa.execution_block(db, tid)

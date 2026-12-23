@@ -2,6 +2,7 @@
 import { computed, onActivated, onDeactivated, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { ArrowUpDown, ChevronRight, Download, Filter, Play, Search, ShieldCheck } from "lucide-vue-next";
 import Modal from "./Modal.vue";
+import ManualDefectModal from "./ManualDefectModal.vue";
 import BlockReason from "./BlockReason.vue";
 import { explainBlockReason } from "./blockReasons";
 import ExecutionHistory from "./ExecutionHistory.vue";
@@ -30,6 +31,7 @@ const props = defineProps<{
   reports: BatchReport[];
   reportError: string;
   readOnly?: boolean;
+  canReportDefect?: boolean;
 }>();
 defineEmits<{ viewReport: [ref: string]; review: [] }>();
 const selectedReportRefs = computed(() => new Set(props.reports.map(report => report.ref)));
@@ -58,9 +60,12 @@ const manualRemark = ref("");
 const manualError = ref("");
 const manualNotice = ref("");
 const savingManual = ref(false);
+const manualDefectCase = ref<Case>();
 const smokeBusy = ref("");
 const preflightOpen = ref(false);
 const url = () => "tickets/" + props.ticket.id;
+const reportDefect = computed(() => Boolean(props.canReportDefect) || !props.readOnly);
+const showActionColumn = computed(() => !props.readOnly || reportDefect.value);
 const active = (status: Status) => status === "queued" || status === "running";
 const activity = ref<Activity>();
 const activeRuns = computed(
@@ -210,6 +215,17 @@ function openManualDecision(c?: Case) {
   manualNotice.value = "";
   manualRemark.value = "";
   manualError.value = "";
+}
+function openManualDefect(c: Case) {
+  if (!reportDefect.value || locked.value || occupied.value.has(c.id)) return;
+  detailId.value = "";
+  manualNotice.value = "";
+  manualDefectCase.value = c;
+}
+function manualDefectCreated(notice: string) {
+  manualDefectCase.value = undefined;
+  manualNotice.value = notice;
+  void load();
 }
 async function saveManualDecision() {
   const decision = manualDecision.value;
@@ -604,7 +620,7 @@ onBeforeUnmount(() => {
               </th>
               <th scope="col">用例名称 / 编号</th><th scope="col" class="case-scope-cell">用例范围</th>
               <th scope="col">优先级</th>
-              <th scope="col" class="case-status-cell">执行状态</th><th v-if="!readOnly" scope="col" class="case-action-cell">操作</th>
+              <th scope="col" class="case-status-cell">执行状态</th><th v-if="showActionColumn" scope="col" class="case-action-cell">操作</th>
             </tr></thead>
             <tbody><tr v-for="{ c, block } in visible" :key="c.id" :class="{ picked: selected.includes(c.id) }">
               <td v-if="!readOnly" class="case-check-cell"><input v-model="selected" type="checkbox" :value="c.id"
@@ -627,12 +643,14 @@ onBeforeUnmount(() => {
                 <span v-if="manuallyPassed(c)" class="case-acceptance" :title="manualPassNote(c)">手动通过</span>
                 <span v-else-if="accepted(c)" class="case-acceptance">人工放行</span>
               </div></td>
-              <td v-if="!readOnly" class="case-action-cell"><div class="case-row-actions">
-                <button class="text-btn" :aria-label="'执行用例 ' + c.id"
+              <td v-if="showActionColumn" class="case-action-cell"><div class="case-row-actions">
+                <button v-if="!readOnly && !c.manual" class="text-btn" :aria-label="'执行用例 ' + c.id"
                   :disabled="submitting || !canExecute(c)" @click="submit('execute', [c.id])">执行</button>
-                <button v-if="manualAction(c)" type="button" class="text-btn" :aria-label="manualAction(c) + ' ' + c.id"
+                <button v-if="reportDefect" type="button" class="text-btn" :aria-label="'登记缺陷 ' + c.id"
+                  :disabled="submitting || locked || occupied.has(c.id)" @click="openManualDefect(c)">登记缺陷</button>
+                <button v-if="!readOnly && manualAction(c)" type="button" class="text-btn" :aria-label="manualAction(c) + ' ' + c.id"
                   :disabled="submitting || locked || occupied.has(c.id)" @click="openManualDecision(c)">{{ manualAction(c) }}</button>
-                <button v-if="!ticket.sourceTicketId" type="button" class="text-btn" :disabled="Boolean(smokeBusy) || caseEditingLocked"
+                <button v-if="!readOnly && !ticket.sourceTicketId" type="button" class="text-btn" :disabled="Boolean(smokeBusy) || caseEditingLocked"
                   :aria-label="(isSmoke(c.definition) ? '取消冒烟 ' : '标记冒烟 ') + c.id"
                   @click="toggleSmoke(c)">{{ isSmoke(c.definition) ? "取消冒烟" : "标记冒烟" }}</button>
               </div></td>
@@ -694,6 +712,8 @@ onBeforeUnmount(() => {
               <span v-if="manuallyPassed(detail)" class="case-acceptance">手动通过</span>
               <span v-else-if="accepted(detail)" class="case-acceptance">人工放行</span>
             </div>
+            <button v-if="reportDefect" type="button" class="btn small manual-defect-trigger"
+              :disabled="submitting || savingManual || locked || occupied.has(detail.id)" @click="openManualDefect(detail)">登记缺陷</button>
             <dl v-if="liveDetail || detail.outcome || detail.preparation" class="case-fields">
               <template v-if="detail.preparation?.state === 'ready'">
                 <dt>数据准备</dt><dd>已核验，可执行。{{ detail.preparation.reason }}</dd>
@@ -746,6 +766,8 @@ onBeforeUnmount(() => {
             </dl>
           </div>
         </Modal>
+        <ManualDefectModal v-if="manualDefectCase" :space="space" :ticket="ticket" :case-row="manualDefectCase"
+          @close="manualDefectCase = undefined" @created="manualDefectCreated" />
         <p v-if="book.runs.length" class="field-help" role="status">
           最近用例任务 · 第 {{ batchNumbers.get(book.runs[0].id) ?? book.runs[0].number }} 批 ·
           {{

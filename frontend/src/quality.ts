@@ -3,7 +3,7 @@ import type { Catalog, Entry } from "./catalog";
 import type { Acceptance, Ticket, Space } from "./tickets";
 import type { Case, Outcome } from "./casework";
 import { api } from "./api";
-import { demoCaseBook, demoCases, demoExecutionBlock } from "./demoDossier";
+import { demoCaseBook, demoCases, demoExecutionBlock, recordDemoManualOutcome } from "./demoDossier";
 import { isSmoke, smokeRemark } from "./caseMeta";
 
 export type Definition = Record<string, any>;
@@ -72,7 +72,9 @@ export type Issue = {
   parent?: number;
   external: string;
   record: Definition;
-  sources: { ref: string; code: string }[];
+  sources: { ref: string; code: string; manual?: boolean; manualCase?: boolean }[];
+  manual?: boolean;
+  manualCase?: boolean;
 };
 export type Source = {
   kind: string;
@@ -1159,6 +1161,13 @@ export const issueActions: Record<string, string[]> = {
   verified: ["close", "again", "dismiss"],
   closed: ["reopen"],
 };
+export function issueActionsFor(i: Pick<Issue, "state" | "manualCase">) {
+  const actions = issueActions[i.state] ?? [];
+  if (!i.manualCase) return actions;
+  if (i.state === "ready") return actions.map(action => action === "retest" ? "manualVerify" : action);
+  if (i.state === "verified") return actions.filter(action => action !== "again");
+  return actions;
+}
 export function dismissedFrom(i: Issue) {
   const last = i.events[0];
   return i.state === "closed" && last?.action === "dismiss"
@@ -1174,11 +1183,13 @@ export const actionNames: Record<string, string> = {
   assign: "分配处理人",
   handle: "缺陷处理",
   retest: "发起复测",
+  manualVerify: "人工复测通过",
   progress: "查看复测进度",
   close: "关闭缺陷",
   dismiss: "直接关闭",
   again: "再次复测",
   reopen: "重新打开",
+  report: "登记缺陷",
 };
 export type IssueChange = {
   action: string;
@@ -1306,6 +1317,17 @@ async function syncDemoIssues(t: Ticket) {
           state,
           "复测 #" + batch.id + " · 原失败用例" + batch.original,
         );
+        if (state === "verified" && issue.manual) {
+          for (const source of issue.sources) {
+            recordDemoManualOutcome(t, source.code, {
+              case_id: source.code,
+              status: "已通过",
+              actual_result: "复测 #" + batch.id + " 通过",
+              reason: "",
+              manual: true,
+            });
+          }
+        }
       }
       delete d.pendingRetest;
       dirty = true;
@@ -1415,6 +1437,100 @@ export async function draft(
   write(t.id, d);
   return entry.id;
 }
+
+export type ManualIssueInput = {
+  requestId: string;
+  title: string;
+  preconditions: string;
+  steps: string;
+  expected: string;
+  actual: string;
+  data: string;
+  severity: string;
+  severityReason: string;
+  evidenceNote: string;
+};
+
+export async function createManualIssue(
+  space: Space,
+  t: Ticket,
+  c: Case,
+  input: ManualIssueInput,
+  images: File[] = [],
+) {
+  if (space === "team") {
+    const payload = { ...input, code: c.id };
+    let body: FormData | typeof payload = payload;
+    if (images.length) {
+      const form = new FormData();
+      form.append("issue", JSON.stringify(payload));
+      for (const image of images) form.append("image", image);
+      body = form;
+    }
+    const result = await api("tickets/" + t.id + "/manual-issues", "POST", body);
+    changed.value++;
+    return result as { id: number; number: string; state: string };
+  }
+
+  if (t.status === "queued" || t.status === "running")
+    throw Error("本提测单正在排队或执行，请等任务结束后再登记");
+  const productId = t.productId;
+  if (!productId) throw Error("本提测单尚未关联所属产品，请先补齐产品信息");
+  const d = await syncDemoIssues(t);
+  const id = next(d.issues.map(issue => issue.id));
+  const number = issueDefaults(t, id).number;
+  const evidence = [
+    input.evidenceNote.trim(),
+    ...images.map(image => "缺陷截图/" + image.name),
+  ].filter(Boolean).join("\n");
+  d.issues.unshift({
+    ...issueDefaults(t, id),
+    id,
+    number,
+    originRef: primaryRef(t),
+    productId,
+    state: "draft",
+    external: "",
+    manual: true,
+    manualCase: c.manual,
+    sources: [{ ref: primaryRef(t), code: c.id, manual: true, manualCase: c.manual }],
+    events: [{
+      at: Date.now(),
+      actor: "示例 QA",
+      action: "report",
+      detail: `登记缺陷 · 关联用例 ${c.id}`,
+      previous: "",
+      state: "draft",
+    }],
+    record: {
+      module: c.definition["测试模块"] ?? "",
+      title: input.title,
+      version: t.version,
+      environments: t.testEnvironments ?? [],
+      environmentIds: t.environmentIds ?? [],
+      steps: input.steps,
+      preconditions: input.preconditions,
+      expected: input.expected,
+      actual: input.actual,
+      evidence,
+      data: input.data,
+      severity: input.severity,
+      severityReason: input.severityReason,
+    },
+  });
+  write(t.id, d);
+  recordDemoManualOutcome(t, c.id, {
+    case_id: c.id,
+    status: "未通过",
+    actual_result: input.actual,
+    expected_result: input.expected,
+    reason: `手工登记缺陷 ${number}`,
+    evidence: images.map(image => "缺陷截图/" + image.name),
+    manual: true,
+  });
+  changed.value++;
+  return { id, number, state: "draft" };
+}
 export async function updateIssue(
   space: Space,
   t: Ticket,
@@ -1430,7 +1546,7 @@ export async function updateIssue(
     return;
   }
   const d = await syncDemoIssues(t);
-  applyDemoIssue(d, i, body);
+  applyDemoIssue(t, d, i, body);
   write(t.id, d);
 }
 
@@ -1448,7 +1564,7 @@ export async function updateIssues(
   const d = await syncDemoIssues(t);
   for (const i of issues) {
     try {
-      applyDemoIssue(d, i, body);
+    applyDemoIssue(t, d, i, body);
     } catch (e) {
       throw Error(i.number + "：" + (e as Error).message + "。本批未提交任何修改。");
     }
@@ -1456,13 +1572,13 @@ export async function updateIssues(
   write(t.id, d);
 }
 
-function applyDemoIssue(d: DemoTicket, i: Issue, body: IssueChange) {
+function applyDemoIssue(t: Ticket, d: DemoTicket, i: Issue, body: IssueChange) {
   const r = d.issues.find((x) => x.id === i.id);
   const { action, record, external } = body;
   if (
     !r ||
     i.revision !== r.revision ||
-    !issueActions[r.state]?.includes(action)
+    !issueActionsFor(r).includes(action)
   )
     throw Error("缺陷已更新，请刷新后重试");
   let note = actionNames[action],
@@ -1516,22 +1632,31 @@ function applyDemoIssue(d: DemoTicket, i: Issue, body: IssueChange) {
       (r.fixVersion ? " · 修复版本 " + r.fixVersion : "");
     state = "ready";
   } else if (action === "close") {
-    const batch = d.retests.find((b) => b.issue === i.id);
-    const passed = batch?.groups.flatMap((g) =>
-      g.items
-        .filter((item) => item.status === "已通过")
-        .flatMap((item) => item.sources.filter((s) => s.kind === "original")),
-    );
-    if (
-      batch?.original !== "已通过" ||
-      !r.sources.length ||
-      r.sources.some(
-        (src) => !passed?.some((s) => s.ref === src.ref && s.code === src.code),
+    if (r.manualCase) {
+      if (r.events[0]?.action !== "manualVerify") throw Error("请先登记人工复测通过");
+      note = "确认人工复测结果并关闭缺陷";
+    } else {
+      const batch = d.retests.find((b) => b.issue === i.id);
+      const passed = batch?.groups.flatMap((g) =>
+        g.items
+          .filter((item) => item.status === "已通过")
+          .flatMap((item) => item.sources.filter((s) => s.kind === "original")),
+      );
+      if (
+        batch?.original !== "已通过" ||
+        !r.sources.length ||
+        r.sources.some(
+          (src) => !passed?.some((s) => s.ref === src.ref && s.code === src.code),
+        )
       )
-    )
-      throw Error("原缺陷尚未完整复测通过");
-    note = "确认复测结果并关闭缺陷";
+        throw Error("原缺陷尚未完整复测通过");
+      note = "确认复测结果并关闭缺陷";
+    }
     state = "closed";
+  } else if (action === "manualVerify") {
+    if (!r.manualCase) throw Error("自动执行用例请发起复测");
+    note = "人工复测通过（手动执行用例）";
+    state = "verified";
   } else if (action === "dismiss") {
     note = "直接关闭（非缺陷）";
     state = "closed";
@@ -1546,6 +1671,27 @@ function applyDemoIssue(d: DemoTicket, i: Issue, body: IssueChange) {
     state,
     note + (body.remark?.trim() ? " · 备注 " + body.remark.trim() : ""),
   );
+  if (r.manualCase && action === "manualVerify") {
+    for (const source of r.sources) {
+      recordDemoManualOutcome(t, source.code, {
+        case_id: source.code,
+        status: "已通过",
+        actual_result: body.remark?.trim() || "人工复测通过",
+        reason: "",
+        manual: true,
+      });
+    }
+  } else if (r.manualCase && action === "reopen") {
+    for (const source of r.sources) {
+      recordDemoManualOutcome(t, source.code, {
+        case_id: source.code,
+        status: "未通过",
+        actual_result: text(r.record.actual) || "复测发现问题",
+        reason: "缺陷 " + r.number + " 已重新打开",
+        manual: true,
+      });
+    }
+  }
 }
 export async function startRetest(
   space: Space,

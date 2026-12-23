@@ -25,6 +25,7 @@ from . import (
     defect_analysis,
     defects,
     delivery_selection,
+    manual_issues,
     preflight,
     product_cases,
     retests,
@@ -84,7 +85,7 @@ class Source(BaseModel):
 
 
 class IssueUpdate(BaseModel):
-    action: Literal["save", "confirm", "assign", "handle", "close", "dismiss", "reopen"]
+    action: Literal["save", "confirm", "assign", "handle", "close", "manualVerify", "dismiss", "reopen"]
     handler: str = Field(default="", max_length=80)
     resolution: str = Field(default="", max_length=6000)
     fixVersion: str = Field(default="", max_length=80)
@@ -481,6 +482,21 @@ def routes(same_origin, require_user):
                     store, db, tid, body.ref, body.code, body.link, user["username"]
                 )
             }
+
+    @api.post("/tickets/{tid}/manual-issues", status_code=201, dependencies=write)
+    async def manual_defect(tid: int, request: Request, user: CurrentUser):
+        try:
+            body, images = await manual_issues.read_request(request)
+            with errors(), q.transaction(request.app.state.store, True) as db:
+                try:
+                    retests.check_access(db, tid, user)
+                except PermissionError as exc:
+                    raise HTTPException(403, str(exc)) from None
+                return manual_issues.create(db, tid, body, images, user)
+        except HTTPException:
+            raise
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from None
 
     @api.get("/tickets/{tid}/issues/{iid}/analyses")
     def analyses(tid: int, iid: int, request: Request, user: CurrentUser):

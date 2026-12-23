@@ -118,6 +118,7 @@
 .manual-batch-list li > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .manual-batch-list code { margin-right: 8px; font-size: 12px; color: var(--muted); }
 .manual-batch-list .case-chip { flex: none; }
+.manual-defect-trigger { margin-top: 10px; }
 .ticket-case-table.review-table .case-action-cell { width: 168px; text-align: right; }
 .ticket-case-table .picked { background: #f7f6fe; }
 .case-name-cell { overflow-wrap: anywhere; }

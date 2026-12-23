@@ -10,6 +10,7 @@ type Dossier = Pick<ReviewBook, "reviews" | "replies"> & {
   textReplies?: (NonNullable<ReviewBook["textReplies"]>[number] & {submittedAt?: number})[];
   runs: (Run & { continuedAt?: number; elapsed?: number })[];
   manualDecisions?: Record<string, DemoManualDecision>;
+  manualOutcomes?: Record<string, Outcome>;
 };
 export const ticketStorageKey = (id: number) => "chuanglian.qa.demo.dossier.v1." + id;
 
@@ -410,6 +411,7 @@ export function demoCaseBook(t: Ticket): CaseBook {
     const latest = data.runs.find(r => r.updated >= t.updated && r.caseIds.includes(c.id));
     if (latest) c.outcome = latest.outcomes.find(o => o.case_id === c.id);
     else if (preparations.has(c.id)) c.preparation = preparations.get(c.id);
+    if (data.manualOutcomes?.[c.id]) c.outcome = data.manualOutcomes[c.id];
     const ref = latest ? `b${latest.id}` : primaryRef(t);
     const updated = latest?.updated ?? t.updated;
     const basis = JSON.stringify([ref, updated, c.definition, c.outcome]);
@@ -450,6 +452,11 @@ export function changeDemoManualPass(t: Ticket, targets: ManualCaseTarget[], act
   });
   const data = storedDossier(t);
   data.manualDecisions = { ...data.manualDecisions, ...Object.fromEntries(entries) };
+  save(t, data);
+}
+export function recordDemoManualOutcome(t: Ticket, code: string, outcome: Outcome) {
+  const data = read(t);
+  data.manualOutcomes = { ...data.manualOutcomes, [code]: outcome };
   save(t, data);
 }
 export function recordDemoBatch(t: Ticket, mode: Run["mode"], ids: string[], options: { partial?: boolean } = {}) {
