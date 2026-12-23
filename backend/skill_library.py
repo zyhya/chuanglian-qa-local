@@ -26,6 +26,8 @@ PLAYWRIGHT_RELEASE_DIGESTS = {
     "feba1f109c69b3e06e3a7f6c382b0ba60dd85487f26571274d8b924d8e02e53f",
     # Bundled 2.1.1-playwright.10, safe to replace with the on-demand .11 package.
     "75561cbb486a8b582fc57ece77b741c56420dfcf53f31e5b971259cce0e61775",
+    # Bundled 2.1.1-playwright.11, safe to replace with the text-length rule .12 package.
+    "0758000d9114773d6251ebc1454c0bee9c59a45eb2eace6e9b054673440fa61b",
 }
 UPLOAD_LIMIT = 12 * 1024 * 1024
 EXPANDED_LIMIT = 32 * 1024 * 1024

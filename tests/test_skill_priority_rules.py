@@ -65,3 +65,19 @@ def test_bundled_workflows_create_data_during_execution_with_bulk_confirmation()
                 reference = package.read("references/test-data.md").decode()
                 assert "测试过程中按需创建数据" in reference
                 assert "先准备冒烟" not in reference
+
+
+def test_bundled_workflows_accept_bounded_text_input_controls():
+    manifest = json.loads((ASSETS / "workflow-skill-versions.json").read_text())
+    for filename, entry in zip(
+        ("a-e2e-test-workflow.zip", "a-e2e-test-workflow-playwright.zip"), manifest
+    ):
+        _, _, digest, _ = prepare(filename, (ASSETS / filename).read_bytes())
+        assert digest == entry["digest"]
+        with ZipFile(ASSETS / filename) as package:
+            for member in ("references/case-design.md",
+                           "assets/starter-repo/workflow/test_case_standard.md"):
+                text = package.read(member).decode()
+                assert "文本最大长度验收口径" in text
+                assert "不强制出现长度提示" in text
+                assert "金额精度、证件及手机号格式仍按各自规则严格校验" in text
