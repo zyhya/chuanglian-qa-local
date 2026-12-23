@@ -75,6 +75,10 @@ const locked = computed(
     activeRuns.value.some((r) => r.mode === "design"),
 );
 const awaitingStart = computed(() => props.ticket.reviewPreflight?.state === "awaiting_start" || props.ticket.reviewPreflightState === "awaiting_start");
+const preflightAvailable = computed(() => Boolean(
+  props.ticket.productId && book.value?.cases.length && !locked.value &&
+  (!props.ticket.result?.awaitingQA || awaitingStart.value),
+));
 const executionLocked = computed(() => locked.value || activeRuns.value.length > 0 || Boolean(activity.value?.executionBlock || (props.ticket.result?.awaitingQA && !awaitingStart.value)));
 const blockingNotice = computed(() => {
   if (props.ticket.status !== "blocked") return "";
@@ -501,7 +505,7 @@ onBeforeUnmount(() => {
             <button :aria-pressed="filter === 'smoke'" @click="filter = 'smoke'">冒烟用例 <span>{{ smokeCount }}</span></button>
           </div>
           <div v-if="book.cases.length" class="case-utilities">
-            <button v-if="!readOnly && ticket.productId && !locked && !ticket.result?.awaitingQA" class="case-utility"
+            <button v-if="!readOnly && preflightAvailable" class="case-utility"
               :aria-expanded="preflightOpen" aria-controls="case-preflight" @click="preflightOpen = !preflightOpen">
               <ShieldCheck :size="15" aria-hidden="true" />执行前检查
             </button>
@@ -514,7 +518,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <p v-if="book.cases.length" class="field-help">自动执行顺序：冒烟用例全部通过后，剩余用例按 高 → 中 → 低 → 未标注 执行，同优先级保持列表顺序；手动或暂缓用例不进入自动批次。</p>
-        <div v-if="!readOnly && ticket.productId && book.cases.length && !locked && !ticket.result?.awaitingQA"
+        <div v-if="!readOnly && preflightAvailable"
           v-show="preflightOpen" id="case-preflight">
           <PreflightPanel ref="checks" :space="space" :project-id="ticket.projectId" :product-id="ticket.productId"
             :agent-id="ticket.agentId" :environments="ticket.testEnvironments ?? []" />
