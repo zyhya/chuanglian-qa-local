@@ -174,7 +174,7 @@ onBeforeUnmount(stopPolling);
         <label class="field">提出人 <b aria-hidden="true">*</b>
           <input v-model="reporter" maxlength="80" :disabled="busy" required placeholder="填写提出缺陷的人员，例如：测试人员姓名；平台发现填「平台」" />
         </label>
-        <p class="field-help">支持编号列表、逐行描述或整段文字，最多 30000 个字符。优先使用当前提测单配置的 API 模型，不可用时使用平台已配置的 AI 助手模型。</p>
+        <p class="field-help">支持编号列表、逐行描述或整段文字，最多 30000 个字符。使用当前提测单的模型；本机 Codex CLI 未登录时，复用平台已配置的同模型 API 通道。</p>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <footer class="modal-foot">
           <button type="button" class="btn" :disabled="busy" @click="emit('close')">取消</button>

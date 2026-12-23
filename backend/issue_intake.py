@@ -308,6 +308,7 @@ def confirm(db, tid, sid, body, actor):
 
 def profile_for(store, execution):
     engine = execution.get("engine", "codex")
+    code = execution.get("code", "")
     if engine in providers.SERVICES and "codex" in providers.runtimes(
         engine, execution.get("protocol")
     ):
@@ -317,16 +318,20 @@ def profile_for(store, execution):
         ) or providers.environment_key(engine)
         if key:
             return chat_executor.ChatExecutor(
-                execution.get("code", ""), engine, service["name"], service["responses"],
+                code, engine, service["name"], service["responses"],
                 execution.get("effort", ""), store.directory / "issue-intake-codex", None, key,
             )
     try:
-        return chat_executor.resolve(store)
+        shared = chat_executor.resolve(store)
     except chat_executor.ChatUnavailable:
-        pass
+        shared = None
+    # The ticket's local Codex login may be unavailable to the service process.
+    # Reuse the platform's API-backed assistant only when it runs the same model.
+    if shared is not None and code and shared.model == code:
+        return shared
     if engine == "codex":
         return defect_analysis.LocalAnalystProfile(
-            execution.get("code", ""), execution.get("effort", "")
+            code, execution.get("effort", "")
         )
     raise ValueError("AI 文案建缺陷需要执行器配置支持 Codex Responses 的 API 模型，请联系平台管理员。")
 

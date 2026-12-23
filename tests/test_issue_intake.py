@@ -313,10 +313,16 @@ def test_ai_profile_prefers_configured_api_model_then_platform_assistant(tmp_pat
     direct = issue_intake.profile_for(store, execution)
     assert direct.engine == "custom" and direct.model == "deepseek-v4.1-flash"
 
-    assistant = object()
+    assistant = SimpleNamespace(model="deepseek-v4.1-flash")
     monkeypatch.setattr(issue_intake.chat_executor, "resolve", lambda store: assistant)
     fallback_store = SimpleNamespace(directory=tmp_path, model_key=lambda *args: None)
     assert issue_intake.profile_for(fallback_store, execution) is assistant
+
+    other_assistant = SimpleNamespace(model="other-model")
+    monkeypatch.setattr(issue_intake.chat_executor, "resolve", lambda store: other_assistant)
+    local = issue_intake.profile_for(fallback_store, {"engine": "codex", "code": "gpt-codex", "effort": "high"})
+    assert isinstance(local, defect_analysis.LocalAnalystProfile)
+    assert local.model == "gpt-codex" and local.effort == "high"
 
     def unavailable(store):
         raise issue_intake.chat_executor.ChatUnavailable("未登录")
