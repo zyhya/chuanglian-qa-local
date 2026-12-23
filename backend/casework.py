@@ -442,7 +442,8 @@ def enqueue(store, ticket_id, request_key, mode, ids, stamp, *, review_submitter
             raise ValueError("仅准备数据须选择有数据方案的用例")
         proof = None
         if mode == "execute":
-            if json.loads(ticket["result"] or "{}").get("reviewPreflight"):
+            pending = json.loads(ticket["result"] or "{}").get("reviewPreflight") or {}
+            if pending and pending.get("state") != "awaiting_start":
                 raise ValueError("本单正在等待执行前检查，通过后将自动继续原批次。")
             reason = requirement_qa.execution_block(db, ticket_id)
             if reason:

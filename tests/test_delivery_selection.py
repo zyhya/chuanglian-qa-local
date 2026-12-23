@@ -117,6 +117,27 @@ async def test_unmatched_checklist_blocks_execution(platform, monkeypatch):
     assert blocked.status_code == 409 and "未匹配事项" in blocked.json()["detail"]
 
 
+@pytest.mark.anyio
+async def test_runtime_blocked_case_can_be_selected_for_execution_while_awaiting_start(platform, monkeypatch):
+    from uuid import uuid4
+    from backend import preflight
+
+    client, store = platform
+    tid = _ticket(store, [_row("FU-005", "短信记录核对", "无到访提醒短信")])
+    _awaiting_start(store, tid)
+    headers = {"X-QA-Client": "workspace"}
+    assert (await client.post("/api/auth/login", headers=headers, json={"username": "admin", "password": "fixture-password"})).is_success
+    monkeypatch.setattr(preflight, "require", lambda *args: "fixture-proof")
+    response = await client.post(f"/api/tickets/{tid}/case-runs", headers=headers, json={
+        "requestId": str(uuid4()), "mode": "execute", "caseIds": ["FU-005"],
+    })
+    assert response.status_code == 202, response.text
+    run = response.json()
+    assert run["caseIds"] == ["FU-005"] and run["status"] == "queued"
+    with quality.transaction(store) as db:
+        assert db.execute("SELECT 1 FROM qa_run_preflight WHERE run=?", (run["id"],)).fetchone()
+
+
 def test_ocr_text_replaces_private_placeholder_without_sending_image(monkeypatch, tmp_path):
     image = tmp_path / "截图.png"
     image.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
