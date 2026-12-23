@@ -1,9 +1,10 @@
+import asyncio
 import json
 from uuid import uuid4
 
 import pytest
 
-from backend import casework, quality, regression
+from backend import casework, data_budget, quality, regression
 from backend.runner import Runner
 from coverage_fixture import product_scope, record_preflight, record_resolved_review, run_with_preflight_pause
 from test_casework import HEADERS, fields, login
@@ -12,7 +13,7 @@ from test_casework import HEADERS, fields, login
 pytestmark = pytest.mark.usefixtures("python_runner_fixture")
 
 
-def seed(store, smoke=True, *, portable=False, **overrides):
+def seed(store, smoke=True, *, portable=False, bulk=False, **overrides):
     project = store.save_entry("projects",dict(name="隔离回归",enabled=True,description=""))
     config = product_scope(store,project,"https://fixture.example.test")
     source = store.create(str(uuid4()), fields(project) | config | overrides)
@@ -24,7 +25,12 @@ def seed(store, smoke=True, *, portable=False, **overrides):
     if portable:
         from test_portable_data import requirement
         for case in rows:
-            case["测试数据方案"] = [requirement()] if case["用例编号"] != "M" else []
+            plan = requirement() if case["用例编号"] != "M" else None
+            if bulk and case["用例编号"] == "S1":
+                plan = requirement("select_or_create", fallback_create="由教师新建本轮专用录播课程",
+                                   dataset="bulk_course", expected_count=101, max_create=101)
+                plan["check_fields"] = [*plan["check_fields"], "结果总数"]
+            case["测试数据方案"] = [plan] if plan else []
     store.finish(tid,lease,"passed",{"note":"原结果"},{},pack={"cases":rows})
     record_resolved_review(store,tid)
     with quality.transaction(store,True) as db:
@@ -87,6 +93,7 @@ if "执行「测试数据准备」阶段" in prompt:
     register.write_text(json.dumps(data))
     sys.exit(0)
 stage=j["regressionStage"]
+assert "执行「测试数据准备」阶段" not in prompt
 batch=Path("reports")/project/(project+"-"+stage)
 selected=json.loads(Path("selected-cases.json").read_text())
 with (Path.cwd().parent.parent/"seen").open("a") as file:
@@ -101,12 +108,45 @@ for r in selected:
     code=r["用例编号"]
     assert "实际结果" not in r and code!="M"
     fail=FAILURE and code=="S2" and not j.get("continuation")
+    if r.get("测试数据方案") and MISSING and code==MISSING:
+        doc["cases"].append(dict(case_id=code,status="阻塞",reason="需专用录播样本"))
+        continue
     (batch/(code+".txt")).write_text("实际观测")
     doc["cases"].append(dict(case_id=code,status="未通过" if fail else "已通过",actual_result="观测",expected_result="可见",evidence=[code+".txt"]))
     if r.get("测试数据方案"):
-        bindings=[b for b in data["bindings"] if b["case_id"]==code and b["status"]=="ready"]
-        assert len(bindings)==1
-        doc["cases"][-1]["data_refs"]=[{key:bindings[0][key] for key in ("key","environment_id","record_id")}]
+        requirement=r["测试数据方案"][0]
+        env=scope["environments"][0]["id"]
+        ident=batch.name+"-"+str(env)+"-"+code
+        expected=requirement.get("expected_count")
+        observed={field:"已核验" for field in requirement["check_fields"]}
+        if expected:
+            observed["结果总数"]=expected
+            if requirement["mode"]=="select_or_create":
+                observed["已核验已有数量"]=0
+                observed["本轮新增数量"]=expected
+        if expected and expected>100:
+            assert "受控启动器" in prompt and "qa-data-write-" in prompt
+            import os, subprocess
+            launcher=next(Path.cwd().glob("qa-data-write-*.py"))
+            ledger=Path.cwd()/launcher.name.replace("qa-data-write-","qa-data-budget-").replace(".py",".sqlite3")
+            observe=batch/(code+"-before.json")
+            observe.write_text(json.dumps(dict(item=code+":"+requirement["key"],source="inline fixture",checked_at="now",found=0)))
+            command=[sys.executable,str(launcher),"--ledger",str(ledger)]
+            if requirement["mode"]=="select_or_create":
+                subprocess.run(command+["observe","--item",code+":"+requirement["key"],"--required",str(expected),"--found","0","--evidence",str(observe)],check=True)
+            script=Path("controlled-inline.py")
+            script.write_text("import os"+chr(10)+"assert int(os.environ['QA_DATA_WRITE_LIMIT']) == "+str(expected)+chr(10))
+            run=subprocess.run(command+["run","--item",code+":"+requirement["key"],"--count",str(expected),"--request-key",batch.name+"-"+code,"--","python",str(script)],capture_output=True,text=True,check=True)
+            operation=json.loads(run.stdout)["operation"]
+            reconciled=batch/(code+"-write.json")
+            reconciled.write_text(json.dumps(dict(operation=operation,created=expected,verified=expected,source="inline fixture",checked_at="now")))
+            subprocess.run(command+["reconcile","--operation",operation,"--created",str(expected),"--verified",str(expected),"--evidence",str(reconciled)],check=True)
+        details=dict(case_id=code,key=requirement["key"],environment_id=env,record_id=ident,business_key=ident,observed=observed)
+        proof=code+"-data.json"
+        (batch/proof).write_text(json.dumps(details|dict(target_key=scope["target_key"],source="inline fixture",checked_at="now")))
+        binding=details|dict(status="ready",method="created",owned_by_run=True,evidence=[proof])
+        data["bindings"].append(binding)
+        doc["cases"][-1]["data_refs"]=[{key:binding[key] for key in ("key","environment_id","record_id")}]
 if data["bindings"]:
     register.write_text(json.dumps(data))
 if j["kind"] == "api":
@@ -274,17 +314,52 @@ async def test_portable_cases_use_current_environment_and_carry_verified_smoke(p
     await fake_runner(store).execute(*store.claim())
     latest = store.all()[0]
     assert latest["status"] == "passed", latest["result"]
-    assert (store.directory/"seen").read_text().splitlines() == [
-        "prepare smoke S1,S2", "smoke S1,S2", "prepare regression R", "regression R",
-    ]
+    assert (store.directory/"seen").read_text().splitlines() == ["smoke S1,S2", "regression R"]
     assert latest["result"]["counts"]["passed"] == 3
+    with quality.transaction(store) as db:
+        assert db.execute("SELECT count(*) FROM qa_data_budgets WHERE ticket=?", (child,)).fetchone()[0] == 0
     bindings = [case["outcome"]["data_bindings"][0] for case in casework.dossier(store, child)["cases"] if case["outcome"]]
     assert len(bindings) == 3 and {b["environment_id"] for b in bindings} == {environment["id"]} != {original_env}
     assert len([b for b in bindings if "-smoke-" in b["record_id"]]) == 2
 
 
 @pytest.mark.anyio
-async def test_smoke_with_missing_sample_runs_ready_cases_and_notifies_submitter(platform):
+async def test_bulk_data_is_confirmed_before_execution_and_created_on_demand(platform):
+    _, store = platform
+    tid, body = seed(store, portable=True, bulk=True)
+    child = regression.create(store, tid, regression.Request(**body), "test")["id"]
+    runner = fake_runner(store)
+    job, lease = store.claim()
+    task = asyncio.create_task(runner.execute(job, lease))
+    pending = None
+    for _ in range(100):
+        with quality.transaction(store) as db:
+            pending = db.execute(
+                "SELECT id,items,state,ceiling FROM qa_data_budgets WHERE ticket=? ORDER BY created DESC LIMIT 1",
+                (child,),
+            ).fetchone()
+        if pending or task.done():
+            break
+        await asyncio.sleep(0.05)
+    assert pending and pending["state"] == "pending"
+    items = json.loads(pending["items"])
+    assert [item["id"] for item in items] == ["S1:course"]
+    assert not (store.directory / "seen").exists()
+    with quality.transaction(store, True) as db:
+        data_budget.decide(db, child, pending["id"], "admin", "approve", 101)
+    await asyncio.wait_for(task, 10)
+    ticket = store.all()[0]
+    assert ticket["status"] == "passed", ticket["result"]
+    assert (store.directory / "seen").read_text().splitlines() == ["smoke S1,S2", "regression R"]
+    with quality.transaction(store) as db:
+        budget = db.execute("SELECT state FROM qa_data_budgets WHERE id=?", (pending["id"],)).fetchone()
+        operations = db.execute("SELECT item,created,verified,state FROM qa_data_operations WHERE budget=?", (pending["id"],)).fetchall()
+    assert budget["state"] == "finished"
+    assert [tuple(row) for row in operations] == [("S1:course", 101, 101, "verified")]
+
+
+@pytest.mark.anyio
+async def test_smoke_with_missing_sample_runs_other_cases_without_preparation_stage(platform):
     client, store = platform
     await login(client)
     tid, body = seed(store, portable=True)
@@ -304,18 +379,9 @@ async def test_smoke_with_missing_sample_runs_ready_cases_and_notifies_submitter
     summary = (await client.get(url + "/reports/overall/summary.json")).json()
     assert not summary["reportReady"] and not summary["files"]
     assert (await client.get(url + "/reports/overall/report.html")).status_code == 404
-    assert ticket["dataPreparation"] == {"preparing": 0, "ready": 1, "blocked": 1}
-    assert (store.directory/"seen").read_text().splitlines() == ["prepare smoke S1,S2", "smoke S1"]
-    (await client.post("/api/auth/login", headers=HEADERS, json=member)).raise_for_status()
-    inbox = (await client.get("/api/submitter/notifications")).json()
-    assert inbox["unread"] == 1
-    item, = inbox["items"]
-    assert (item["kind"], item["ticketId"], item["pending"]) == ("data", child, 1)
-    page = (await client.get(url + "/data-preparation")).json()
-    assert page["items"][0]["code"] == "S2" and "需专用录播样本" in page["items"][0]["reason"]
-    assert (await client.get(f"/api/tickets/{tid}/data-preparation")).status_code == 404
-    (await client.post(f"/api/submitter/notifications/{item['id']}/read?kind=data", headers=HEADERS)).raise_for_status()
-    assert (await client.get("/api/submitter/notifications")).json()["unread"] == 0
+    assert ticket.get("dataPreparation") is None
+    assert (store.directory/"seen").read_text().splitlines() == ["smoke S1,S2"]
+    assert (await client.get(url + "/data-preparation")).json()["total"] == 0
 
 
 @pytest.mark.anyio
@@ -371,9 +437,7 @@ if j["phase"] == "review":
     await run_with_preflight_pause(runner, store.claim(), monkeypatch)
     ticket = store.all()[0]
     assert ticket["status"] == "passed", ticket["result"]
-    assert (store.directory/"seen").read_text().splitlines() == [
-        "prepare smoke S1", "smoke S1", "prepare regression R", "regression R",
-    ]
+    assert (store.directory/"seen").read_text().splitlines() == ["smoke S1", "regression R"]
 
 
 @pytest.mark.anyio

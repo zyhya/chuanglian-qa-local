@@ -49,7 +49,7 @@ async function retry() {
       </div>
     </div>
     <p class="muted" role="status">{{ awaitingStart
-      ? "用例已评审。开发交付并确认测试版本就绪后，点击「开始测试」进行检查、准备数据并执行。"
+      ? "用例已评审。开发交付并确认测试版本就绪后，点击「开始测试」；检查通过后直接执行，缺少的数据在测试过程中按需创建，大批量数据会先请求确认。"
       : "两轮用例评审已通过。执行前检查通过后，原批次将自动继续。" }}</p>
     <ul v-if="check.checks.length">
       <li v-for="(item, index) in check.checks" :key="item.id ?? index + '/check'">

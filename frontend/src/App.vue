@@ -596,12 +596,6 @@ function demoStageFor(row: TicketRow): StageSnapshot {
     stage: "用例已评审，待开始测试",
     detail: "开发交付并确认测试版本就绪后，在提测详情点击开始测试。",
   };
-  if (t?.dataPreparation?.preparing) {
-    const {ready: completed, blocked, preparing} = t.dataPreparation;
-    const total = completed + blocked + preparing;
-    return {stage: "测试数据准备", detail: "正在模拟核验本轮冒烟用例的数据。",
-      summary: `已就绪 ${completed}/${total} 条`, metric: {completed, total, unit: "条"}};
-  }
   if (row.reviewPreflightState === "checking")
     return {stage: "执行前检查中", detail: "两轮用例评审已通过，示例检查通过后自动继续。"};
   const review = t && activeDemoReview(t);

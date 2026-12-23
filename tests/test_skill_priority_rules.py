@@ -43,3 +43,25 @@ def test_bundled_defect_severity_rules():
                 assert all(f"| {level} |" in content for level in ("致命", "严重", "一般", "轻微"))
                 assert "待评估" in content
             assert "严重程度判定依据" in package.read("assets/starter-repo/framework/report.py").decode()
+
+
+def test_bundled_workflows_create_data_during_execution_with_bulk_confirmation():
+    manifest = json.loads((ASSETS / "workflow-skill-versions.json").read_text())
+    for filename, entry in zip(
+        ("a-e2e-test-workflow.zip", "a-e2e-test-workflow-playwright.zip"), manifest
+    ):
+        _, _, digest, _ = prepare(filename, (ASSETS / filename).read_bytes())
+        assert digest == entry["digest"]
+        with ZipFile(ASSETS / filename) as package:
+            main = package.read("SKILL.md").decode()
+            assert "data_preparation → execution" not in main
+            assert "不设置独立的前置数据准备阶段" in main
+            assert "大批量" in main and "确认" in main
+            starter = package.read("assets/starter-repo/ai_testflow.py").decode()
+            assert '"data_preparation"' not in starter
+            gates = json.loads(package.read("assets/starter-repo/workflow/process_gates.json"))
+            assert all(gate["id"] != "data_preparation" for gate in gates["gates"])
+            if "references/test-data.md" in package.namelist():
+                reference = package.read("references/test-data.md").decode()
+                assert "测试过程中按需创建数据" in reference
+                assert "先准备冒烟" not in reference

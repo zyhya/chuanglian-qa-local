@@ -31,13 +31,17 @@ DESIGN = """每个新写或修订的用例在 JSON 填写「测试数据方案�
 可选 api_capability 填写产品已审核的数据接口能力标识，api_params 填写无凭据的简单参数。平台按当前产品和环境精确匹配，缺少匹配时沿用原准备流程。
 用例正文与数据选择遵循当前绑定的 Skill。内部数据键只在结构化方案及执行登记中使用。"""
 
-EXECUTION = """开始每条业务操作前读取根目录 qa-test-data.json 的目标环境和已评审数据方案。平台提供就绪用例清单时，只执行列出的编号，使用已回查并冻结的绑定。临执行时复核容易变化的初始条件。按当前环境准备，使用批次和用例号标记本轮专用数据。查找或写入后按本轮实际业务 ID 独立回查字段。创建请求超时先查同一测试标记再决定是否重试。select_or_create 仅在没有合格样本且能满足已评审 fallback_create 的权限、入口和范围时创建专用数据。
+PREPARATION = """开始每条业务操作前读取根目录 qa-test-data.json 的目标环境和已评审数据方案。平台提供就绪用例清单时，只执行列出的编号，使用已回查并冻结的绑定。临执行时复核容易变化的初始条件。按当前环境准备，使用批次和用例号标记本轮专用数据。查找或写入后按本轮实际业务 ID 独立回查字段。创建请求超时先查同一测试标记再决定是否重试。select_or_create 仅在没有合格样本且能满足已评审 fallback_create 的权限、入口和范围时创建专用数据。
 先只准备本批冒烟清单内有数据依赖的用例。冒烟全部通过并完成对账后，再准备完整回归中仍需执行的用例，已通过的冒烟绑定随证据带入。
 对带 expected_count 的数据集，先用已审入口核验已有的合格数量。只读查询不得造数。仅在已审方案明确允许批量创建时，使用批量导入或脚本补齐差额。计数失败不能按零条处理。中断后先按数据集标记核对成功数量，再计算剩余差额。模型只读取数量、筛选键及少量脱敏样本。全量校验和逐行导出对账由程序处理。
 在 observed 中以整数填写「结果总数」。对带 expected_count 的 select_or_create，再填写「已核验已有数量」和「本轮新增数量」。记录可重复定位的筛选键及实际集合标识，保留真实回查证据。
 在当前 execution_manifest.json 同目录原子维护 test_data_register.json，字段 schema_version=2、project_id、run_id（与清单相同）、target_key（来自 qa-test-data.json）和 bindings 数组。每条 binding 填 case_id、key、environment_id、status=ready、method（created/located/revalidated/checked_absent）、record_id（实际 ID；不存在场景填本轮唯一查询值）、business_key（跨端保持同一业务标识）、observed（实际核对字段与值）、evidence（批次内相对路径数组）。create 需 owned_by_run=true，absent 需 matches=0。每条登记的 evidence 至少引用一份数据回查 JSON，包含 target_key、case_id、key、environment_id、record_id、business_key、observed（与登记相同），以及记录实际查询入口的 source、核对时间 checked_at。账号、凭据不写进登记。跨端同一数据键每端独立登记和回查。清理仅依该用例的授权步骤进行并填写 cleanup_result。
 有数据依赖的实测结果填写 data_refs，逐项写入该次实际操作使用的 key、environment_id、record_id。对账前运行 python3 qa_test_data.py reports/<项目ID>/<run_id>/execution_manifest.json。核验报出数据缺口时将对应条目回传为阻塞并记录原因，冒烟含阻塞时按原门禁处理。
 同环境继续时，previous_test_data_register.json 只用于识别未完成用例的候选数据，重新回查后才能登记本轮结果。其它环境和历史报告里的 ID 不直接用于执行。已完成行和证据保持原样。既有用例若有可复用的自然语言准备方法，可在登记的 legacy_plans[用例编号] 提供等价的结构化方案，不改冻结用例。旧用例若只有失效的固定记录，或者无法获得具备条件的数据，标记该条阻塞并写明需修订数据方案、缺少的条件、入口或权限。独立用例照常执行。""" + "\n" + BLOCK_REASON
+
+EXECUTION = """平台不设置独立的前置数据准备阶段，评审和执行前检查通过后直接执行测试。开始每条业务操作前读取根目录 qa-test-data.json 的目标环境和已评审数据方案；需要数据时，先按方案在当前环境查找已有合格记录，缺少的在执行到该用例时再创建、导入或补齐，不提前准备后续用例的数据。普通单条或小量数据直接在当前用例中完成并登记，所需权限或入口不足时只阻塞该条并继续其他用例。
+执行前如提供 qa-data-write-*.py 受控启动器，仅 qa-test-data.json 标明的大批量项必须通过该启动器创建；启动器未生成时不得自行创建大批量数据，先回传该条阻塞并说明需要人工确认。小量数据不走批量启动器。查找、创建或写入后按本轮实际业务 ID 独立回查字段；创建请求超时先查同一测试标记再决定是否重试。select_or_create 仅在没有合格样本且满足已评审 fallback_create 的权限、入口和范围时创建专用数据。
+""" + PREPARATION.split("\n", 2)[2]
 
 
 def string(value, limit=1000):

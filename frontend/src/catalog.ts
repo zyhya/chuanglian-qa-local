@@ -71,7 +71,6 @@ export type Entry = {
 };
 export const stageModelLabels = {
   review: "需求与用例评审",
-  data_prepare: "测试数据准备",
   smoke: "冒烟测试",
   regression: "完整回归",
   repair: "测试数据登记修复",

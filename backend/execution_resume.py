@@ -435,6 +435,9 @@ def restore_reports(previous, root, project, suite, selection, saved, *, smoke_r
             raise ValueError("原批次的执行证据目录已缺失。")
         return {}
     preserved = {}
+    # Pre-execution data blockers belonged to the retired preparation stage.
+    # They are not product results and must not suppress direct execution.
+    saved = [row for row in saved if not row.get("data_blocked")]
     if smoke_retry:
         saved = [row for row in saved if row.get("phase") == smoke_retry and row["status"] == "已通过"]
     if manual_smoke:
@@ -474,7 +477,11 @@ def restore_reports(previous, root, project, suite, selection, saved, *, smoke_r
         if isinstance(result, dict) and result.get("run_id") == folder.name and result.get("project_id") == project:
             rows = result.get("cases")
             if isinstance(rows, list):
-                candidates = {r["case_id"]:r for r in rows if isinstance(r, dict) and isinstance(r.get("case_id"), str)}
+                candidates = {
+                    r["case_id"]: r for r in rows
+                    if isinstance(r, dict) and isinstance(r.get("case_id"), str)
+                    and not r.get("data_blocked")
+                }
         candidates.update(retained)
         write_results(copy, project, folder.name, list(candidates.values()), result)
         result = casefiles.scoped_results(root, manifest, partial=True) or {}
@@ -547,7 +554,7 @@ def verify_smoke_retry(root, batch, manifest):
 def keep_evidence(original, folder, rows):
     copies = {}
     for row in rows:
-        for i, relative in enumerate(row["evidence"]):
+        for i, relative in enumerate(row.get("evidence", [])):
             source = casefiles.local_file(original, original / relative)
             current = casefiles.local_file(folder, folder / relative)
             if source is None:
@@ -561,7 +568,7 @@ def keep_evidence(original, folder, rows):
                 copies[relative] = Path(out.name).name
             row["evidence"][i] = copies[relative]
         for binding in row.get("data_bindings", []):
-            binding["evidence"] = [copies.get(path, path) for path in binding["evidence"]]
+            binding["evidence"] = [copies.get(path, path) for path in binding.get("evidence", [])]
     archive = casefiles.local_file(folder, folder / "evidence.zip")
     if copies and archive and is_zipfile(archive):
         with ZipFile(archive, "a") as bundle:

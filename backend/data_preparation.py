@@ -852,7 +852,7 @@ select 只查找，absent 只查重。保留本轮标记，按实际记录 ID �
 把就绪或阻塞逐条写入 {relative}/{test_data.REGISTER}，保存同批脱敏回查证据。缺权限、入口或样本时写清原因。
 每完成一条用例的全部数据核验，先保存该条回查证据，再原子更新登记，保留其他用例已有条目。随核验逐条保存，平台据此显示进度。
 只准备前置条件。用例正文要验证的动作留给执行阶段。不要生成或改写正式用例结果、启动回归或生成报告。
-{test_data.EXECUTION}
+{test_data.PREPARATION}
 """
     attempts = 0
     frozen_bindings = binding_snapshot(batch, api_ready | (ready if sources else {}))

@@ -14,7 +14,7 @@ from contextlib import ExitStack, closing, suppress
 from dataclasses import replace
 from pathlib import Path
 
-from . import execution_guard, app_server, case_scripts, cli_process, data_preparation, feishu_prototype, preparation_browser, runner_session, smoke_design, stage_audit, stage_config, test_data
+from . import execution_guard, app_server, case_scripts, cli_process, data_budget, data_preparation, feishu_prototype, preparation_browser, runner_session, smoke_design, stage_audit, stage_config, test_data
 from uuid import uuid4
 
 from .store import Store, now
@@ -781,6 +781,9 @@ class Runner:
         formal_slot = {}
         usage_ledger = {}
         managed_run = False
+        inline_budget = None
+        inline_monitor = None
+        inline_controlled = set()
         selected_preparation = None
         deferred_preparation = []
         reply_review = False
@@ -1662,6 +1665,16 @@ class Runner:
         def verify_preparation(batch, plan, ready):
             data_preparation.check_frozen(batch, plan, data_scope, ready)
 
+        def verify_inline_data(batch, plan, prepared=None):
+            if not inline_budget:
+                return
+            data_budget.verify_created(
+                batch,
+                inline_budget,
+                {row["case_id"] for row in plan["cases"]},
+                controlled=inline_controlled,
+            )
+
         try:
             root.mkdir(mode=0o700, parents=True)
             job = dict(job)
@@ -2090,6 +2103,34 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     raise requirement_qa.ExecutionBlocked("数据校验工具的路径无效")
                 shutil.copyfile(Path(test_data.__file__), data_check)
                 instructions += "\n" + test_data.EXECUTION
+                inline_instructions = ""
+                if not (task and task.get("preparationOnly")) and not smoke_retry and not manual_smoke:
+                    # Preparation markers from the retired gate are staging state,
+                    # not measured results. Discard them when direct execution starts.
+                    with quality.transaction(self.store, True) as db:
+                        attempt = quality.primary_ref(db, job["id"])
+                        db.execute("DELETE FROM qa_data_preparation WHERE ticket=? AND attempt=?", (job["id"], attempt))
+                        db.execute("""UPDATE ticket_cases SET outcome=NULL WHERE ticket_id=?
+                                        AND json_valid(outcome) AND json_extract(outcome,'$.data_blocked')=1""",
+                                   (job["id"],))
+                    bulk = data_budget.bulk_items(data_scope["plans"])
+                    if bulk:
+                        inline_controlled = {item["id"] for item in bulk}
+                        bulk_plans = {
+                            code: [item for item in requirements
+                                   if f"{code}:{item['key']}" in inline_controlled]
+                            for code, requirements in data_scope["plans"].items()
+                        }
+                        bulk_plans = {code: items for code, items in bulk_plans.items() if items}
+                        inline_budget = await data_budget.open_plan(
+                            self.store, job["id"], bulk_plans, root, check_execution_stage
+                        )
+                        if inline_budget:
+                            inline_monitor = asyncio.create_task(
+                                data_budget.monitor(self.store, inline_budget)
+                            )
+                            inline_instructions = data_budget.inline_instructions(inline_budget, bulk)
+                            instructions += "\n" + inline_instructions
                 if restoring_execution:
                     checkpoints = execution_resume.restore_reports(previous, root, project, job["suite"], manifest, retained,
                                                                    smoke_retry=smoke_retry, manual_smoke=manual_smoke)
@@ -2148,35 +2189,22 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     "如需要在 questions.json 留执行备注，标 kind=case_execution，并填写准确的 case_ids。"
                 )
                 managed_run = bool(job.get("productId") and not task
-                                   and (any(data_scope["plans"].values()) or scripts)
-                                   and (not restoring_execution or previous_job.get("platformDataPreparation")))
-                if managed_run:
-                    job["platformDataPreparation"] = True
-                    write_submission()
+                                   and (any(data_scope["plans"].values()) or scripts))
                 if task and task.get("preparationOnly") and not (manifest and any(data_scope["plans"].values())):
                     raise requirement_qa.ExecutionBlocked("缺少准备清单，未执行测试")
-                if manifest and any(data_scope["plans"].values()):
+                if task and task.get("preparationOnly"):
                     batch = root / "reports" / project / manifest["run_id"]
                     completed = {r["case_id"]: r for r in checkpoints.get(manifest["run_id"], {}).get("completed", [])}
                     todo = [r for r in definitions if r["用例编号"] not in completed]
                     blockers, ready = await prepare_data(batch, manifest, todo)
-                    if task and task.get("preparationOnly"):
-                        note = f"仅准备数据：就绪 {len(ready)} 条，待补充 {len(blockers)} 条，未执行测试。"
-                        self.store.finish(job["id"], lease, "blocked" if blockers else "passed", {"note":note,"files":[]}, {})
-                        return
-                    if ready or blockers:
-                        completed.update({row["case_id"]: row for row in blockers})
-                        todo = [r for r in todo if r["用例编号"] not in completed]
-                        regression_worker.write(root, "selected-cases.json", todo)
-                        prior_doc = casefiles.read_doc(root, batch / "execution_result.json") or {}
-                        execution_resume.write_results(batch, project, manifest["run_id"], list(completed.values()), prior_doc)
-                        selected_preparation = batch, ready, blockers
-                        instructions += "\n只对 selected-cases.json 中仍待执行的编号操作。保留 execution_result.json 中平台已登记的阻塞行。"
+                    note = f"仅准备数据：就绪 {len(ready)} 条，待补充 {len(blockers)} 条，未执行测试。"
+                    self.store.finish(job["id"], lease, "blocked" if blockers else "passed", {"note":note,"files":[]}, {})
+                    return
             regression_run = None
             if direct or staged_smoke or managed_run:
                 if staged_smoke:
                     job["smokeExecution"] = True
-                states = {"data": "测试数据准备", "smoke": "冒烟测试", "regression": "完整回归测试", "report": "生成测试报告"}
+                states = {"smoke": "冒烟测试", "regression": "完整回归测试", "report": "生成测试报告"}
                 if staged_smoke:
                     states.pop("regression")
                 elif direct and not job["regression"]["smoke"]:
@@ -2202,19 +2230,12 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     formal_slot["fallback"] = not formal_slot.get("session")
                     if process.returncode:
                         raise requirement_qa.ExecutionBlocked("执行器异常结束，请核对已回传的结果后继续。")
-                async def prepare_stage(batch, plan, todo):
-                    if not data_preparation.preparation_cases(data_scope, todo):
-                        return [], {}
-                    stage("data", "in_progress")
-                    blockers, ready = await prepare_data(batch, plan, todo)
-                    stage("data", "blocked" if blockers else "done")
-                    return blockers, ready
                 try:
                     if managed_run:
                         job["platformStages"] = True
                     phase_prompt = prompt(project, job)
-                    if staged_smoke:
-                        phase_prompt += "\n" + test_data.EXECUTION
+                    if inline_instructions:
+                        phase_prompt += "\n" + inline_instructions
                     only_smoke = staged_smoke or job["suite"] == "smoke"
                     phase_definitions = approved_design
                     if only_smoke and not staged_smoke and not direct:
@@ -2223,10 +2244,10 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                         codes.update(s["definition"]["用例编号"] for s in job.get("suiteInputs", []))
                         phase_definitions = [r for r in auto if r["用例编号"] in codes]
                     if managed_run and not direct and not staged_smoke and not regression.split(approved_design)[1]:
-                        raise requirement_qa.ExecutionBlocked("请先确认可自动执行的冒烟用例，再准备本轮测试数据。")
+                        raise requirement_qa.ExecutionBlocked("请先确认可自动执行的冒烟用例，再开始本轮测试。")
                     result = await regression_worker.execute(root,job,phase_definitions,phase_prompt,run_stage,
                         stage,previous,checkpoints,manual_smoke,check_execution_stage,smoke_only=only_smoke,
-                        prepare=prepare_stage, verify_preparation=verify_preparation,
+                        verify_preparation=verify_inline_data,
                         grouped=reuse_enabled, scripts=scripts, redact=redact)
                     observe_cases()
                 except (ValueError, OSError, KeyError, TypeError) as exc:
@@ -2346,6 +2367,8 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                     actual = {r["case_id"]: r for r in measured.get("cases", [])}
                     if any(actual.get(r["case_id"]) != r for r in blockers):
                         raise requirement_qa.ExecutionBlocked("执行阶段更改了平台登记的数据准备阻塞结果。")
+                if inline_budget and not (direct or staged_smoke or managed_run):
+                    verify_inline_data(root / "reports" / project / manifest["run_id"], manifest)
                 try:
                     result = casefiles.scoped_results(root, manifest)
                 except (ValueError, KeyError, TypeError, OSError, SyntaxError):
@@ -2537,6 +2560,12 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                 preserve_case_results=isinstance(e, requirement_qa.ExecutionBlocked),
             )
         finally:
+            if inline_monitor:
+                inline_monitor.cancel()
+                with suppress(asyncio.CancelledError):
+                    await inline_monitor
+            if inline_budget:
+                data_budget.close(self.store, inline_budget)
             if formal_slot.get("session"):
                 await formal_slot.pop("session").close()
             resources.close()

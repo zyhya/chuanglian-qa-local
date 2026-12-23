@@ -342,7 +342,7 @@ async def execute(root, job, definitions, instructions, invoke, stage, previous,
             else:
                 await invoke(instructions + suffix, log_prefix=run)
         check()
-        if verify_preparation and prepared:
+        if verify_preparation:
             verify_preparation(batch, plan, prepared)
         if casefiles.read_doc(root,batch/"execution_manifest.json") != plan or evidence != locked_files(batch,kept):
             raise ExecutionBlocked("回归清单或已核实的证据被修改。")

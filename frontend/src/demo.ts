@@ -8,8 +8,8 @@ import {
 import { executionFor, sampleNames, type Catalog } from "./catalog";
 
 import { resumeTime, demoAwaitingStart, demoDefinitions } from "./quality";
-import { demoDataPreparationTime, demoPreflightTime, demoSchedule, demoWait, type DemoJob } from "./demoQueue";
-import { demoCases, demoExecutionBlock, demoDesignRuns, demoPreparation, setDemoDesignStarts } from "./demoDossier";
+import { demoPreflightTime, demoSchedule, demoWait, type DemoJob } from "./demoQueue";
+import { demoExecutionBlock, demoDesignRuns, setDemoDesignStarts } from "./demoDossier";
 
 const examples = [
   ["订单中心", "订单退款流程回归", "v2.8.0", "林然"],
@@ -306,7 +306,7 @@ export function advanceDemoQueue(tickets: Ticket[], now: number, catalog: Catalo
     if (!demoExecutionBlock(t, false)) jobs.push({...base, batch:0, business:true, afterReview:!approved,
       desktop:desktop && (t.kind === "ui" || t.kind === "mixed"),
       ready: Math.max(ready, t.sourceTicketId ? ready : approved ? approved + demoPreflightTime : 0, t.continuedAt ?? 0),
-      duration:(approved ? 4500 : 9000) + (!t.sourceTicketId ? demoDataPreparationTime : 0)});
+      duration:approved ? 4500 : 9000});
   }
   const slots = demoSchedule(jobs);
   setDemoDesignStarts(new Map(slots.filter(s => s.batch).map(s => [s.id+"/"+s.batch,s.start])));
@@ -325,36 +325,13 @@ export function advanceDemoQueue(tickets: Ticket[], now: number, catalog: Catalo
           { at: review?.start ?? checked, text: "开始模拟需求及用例评审" },
           { at: checked, text: "两轮用例评审已通过，开始模拟执行前检查。" },
           { at: checked + demoPreflightTime, text: "示例执行前检查通过，已接续原批次。" },
-          { at: business.start, text: "开始模拟测试数据准备" },
-          { at: business.start + demoDataPreparationTime, text: "开始模拟业务测试" },
+          { at: business.start, text: "开始模拟业务测试" },
         ].filter(event => event.at <= now);
         row.events = [...row.events.filter(event => event.text !== "示例执行器已领取任务，开始模拟冒烟测试"),
           ...reviewAndExecution].sort((a, b) => a.at - b.at);
         if (now >= checked && now < checked + demoPreflightTime) {
           return { ...row, status: "blocked" as const, updated: checked, reviewPreflightState: "checking" as const,
             result: { note: "两轮用例评审已通过，正在模拟执行前检查。", files: [], awaitingQA: true } };
-        }
-      }
-      if (now >= business.start) {
-        const preparing = now < business.start + demoDataPreparationTime;
-        const progress = Math.min(1, (now - business.start) / demoDataPreparationTime);
-        const records = demoPreparation(t, progress);
-        if (records.length) {
-          const automatic = demoCases(t).filter(c => !c.manual);
-          const smoke = automatic.filter(c => c.smoke);
-          const batch = smoke.length ? smoke : automatic;
-          const planned = new Set(records.map(r => r.code));
-          row.preparationScope = {total: batch.length, exempt: batch.filter(c => !planned.has(c.id)).map(c => c.id), otherBlocked: []};
-          row.demoDataPreparation = records;
-          row.dataPreparation = {preparing: 0, ready: 0, blocked: 0};
-          for (const record of records) row.dataPreparation[record.state]++;
-          if (preparing) return {...row, status: "running", dispatch: {phase: "测试数据准备", reason: "", blocker: null}};
-          if (row.result?.counts && row.dataPreparation.blocked) {
-            row.status = "blocked";
-            row.result.note = "示例冒烟有用例缺少准备条件。";
-            row.result.counts.blocked += row.dataPreparation.blocked;
-            row.result.counts.passed -= row.dataPreparation.blocked;
-          }
         }
       }
     }

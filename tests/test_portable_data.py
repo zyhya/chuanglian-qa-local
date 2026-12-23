@@ -1,5 +1,6 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from backend import casefiles, coverage_audit, execution_reports, execution_resume, test_data
 
@@ -149,6 +150,31 @@ def test_resume_keeps_only_completed_bindings_and_preserves_prior_evidence(tmp_p
     assert {r["record_id"] for r in test_data.read_json(copied, test_data.REGISTER)["bindings"]} == {"original", "candidate"}
     assert {r["record_id"] for r in test_data.read_json(copied, "previous_test_data_register.json")["bindings"]} == {"candidate"}
     assert (batch / test_data.REGISTER).read_bytes() == (copied / test_data.REGISTER).read_bytes()
+
+
+def test_resume_ignores_legacy_pre_execution_data_blockers(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    relative = Path("reports/qa-1/smoke")
+    batch = old / relative
+    batch.mkdir(parents=True)
+    manifest = {"project_id":"qa-1", "run_id":"smoke", "suite":"smoke",
+                "cases":[{"case_id":code, "executor":"codex-computer-use"} for code in ("A","B")]}
+    (batch / "execution_manifest.json").write_text(json.dumps(manifest))
+    (batch / "A.txt").write_text("实测通过")
+    legacy_blocker = {"case_id":"B", "status":"阻塞", "data_blocked":True,
+                      "reason":"测试数据准备未通过：缺少本轮核验登记"}
+    (batch / "execution_result.json").write_text(json.dumps({
+        **manifest, "cases":[{"case_id":"A", "status":"已通过", "actual_result":"可见",
+                              "expected_result":"可见", "evidence":["A.txt"]}, legacy_blocker]
+    }))
+    new.mkdir()
+    test_data.write_json(new / test_data.CONTEXT, test_data.context("qa-1", {"testEnvironments":[]}, []))
+    checkpoint = execution_resume.restore_reports(old, new, "qa-1", "smoke", None, [legacy_blocker])
+    assert checkpoint["smoke"]["remaining"] == ["B"]
+    assert [row["case_id"] for row in checkpoint["smoke"]["completed"]] == ["A"]
+    rows = json.loads((new / relative / "execution_result.json").read_text())["cases"]
+    assert [row["case_id"] for row in rows] == ["A"]
+    execution_resume.keep_evidence(old / relative, new / relative, [{"case_id":"B", "status":"阻塞"}])
 
 
 def test_legacy_digest_is_compatible_and_plan_changes_require_review():

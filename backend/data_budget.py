@@ -86,6 +86,30 @@ def plan_items(plans):
     return items
 
 
+def bulk_items(plans):
+    """Return only single data items large enough to need human confirmation."""
+    limit = automatic_limit()
+    return [item for item in plan_items(plans)
+            if item["maximum"] is None or item["maximum"] > limit]
+
+
+def inline_instructions(budget, items):
+    """Instructions for on-demand writes during a test run."""
+    if not budget:
+        return ""
+    _, ledger, launcher = budget
+    names = "、".join(item["id"] for item in items)
+    return f"""
+本批含已确认的大批量测试数据项：{names}。平台创建计划 {budget[0]} 已获准并生成受控启动器。
+这些大批量项只能在真正执行到需要它们的用例时创建；每次新增或批量导入必须通过
+python {launcher.name} --ledger {ledger.name} run --item '用例编号:数据键' --count 实际拟创建条数 --request-key 稳定且唯一的操作标识 -- 已审核脚本命令及参数。
+启动器向脚本提供 QA_DATA_WRITE_LIMIT、QA_DATA_WRITE_ITEM、QA_DATA_WRITE_OPERATION 和 QA_DATA_REQUEST_KEY。脚本必须读取并强制限制 QA_DATA_WRITE_LIMIT，批量接口或文件导入也必须限制实际行数。每次提交后按业务标识独立回查，再运行
+python {launcher.name} --ledger {ledger.name} reconcile --operation 操作ID --created 实际创建数 --verified 已回查数 --evidence 独立业务回查证据.json。
+select_or_create 项在创建前先在候选范围核对已有数量，再用 observe 登记 required、found 和证据，仅创建已核验缺口。查询失败不可填零。请求失败或超时保留预留并先回查真实写入，禁止用新请求标识重复创建。
+受控项在 test_data_register.json 的 observed 中必须填写整数「本轮新增数量」，与实际回查通过的创建数量一致；未创建则保持0。仅上述大批量项受此启动器约束；普通单条或小量数据在需要它的用例执行时直接准备并登记，不要提前批量创建。若在执行到该用例前中断，不要执行启动器。
+"""
+
+
 def totals(db, ticket):
     # Active approved plans hold their entire allocation. Finished plans retain
     # confirmed writes and reservations with an uncertain outcome.
@@ -233,7 +257,7 @@ def close(store, budget):
     launcher.unlink(missing_ok=True)
 
 
-def verify_created(batch, budget, requested):
+def verify_created(batch, budget, requested, *, controlled=None):
     from . import test_data
     register = test_data.read_json(batch, test_data.REGISTER) or {}
     rows = register.get("bindings", []) if isinstance(register, dict) else []
@@ -242,11 +266,15 @@ def verify_created(batch, budget, requested):
         if (isinstance(row, dict) and row.get("case_id") in requested
                 and row.get("method") == "created"):
             item = str(row.get("case_id")) + ":" + str(row.get("key"))
+            if controlled is not None and item not in controlled:
+                continue
             observed = row.get("observed") or {}
-            count = observed.get("本轮新增数量", 1) if isinstance(observed, dict) else 1
+            count = observed.get("本轮新增数量") if isinstance(observed, dict) else None
+            if count is None and controlled is None:
+                count = 1
             if type(count) is not int or count < 1:
                 raise ExecutionBlocked("新建数据缺少有效的数量记录。")
-            created[item] = max(created.get(item, 0), count)
+            created[item] = created.get(item, 0) + count
     if not created:
         return
     if not budget:
@@ -257,6 +285,8 @@ def verify_created(batch, budget, requested):
             verified[op["item"]] = verified.get(op["item"], 0) + (op["verified"] or 0)
     if any(verified.get(item, 0) < count for item, count in created.items()):
         raise ExecutionBlocked("新建数据缺少受控写入及回查记录，请核对已创建数量后处理，禁止重复创建。")
+    if controlled is not None and any(created.get(item, 0) != verified.get(item, 0) for item in controlled):
+        raise ExecutionBlocked("大批量数据的创建数量与受控写入回查结果不一致，请核对登记后继续。")
 
 
 def recover(store):

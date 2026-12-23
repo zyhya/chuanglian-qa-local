@@ -34,8 +34,8 @@ const operationLabels: Record<string, string> = {
   reconcile: "待人工核对", verified: "已回查",
 };
 const planLabels: Record<string, string> = {
-  pending: "等待批准新增上限", approved: "预算已批准", deferred: "已暂缓",
-  finished: "准备已结束", interrupted: "已中断，需核对已提交数量",
+    pending: "等待批准新增上限", approved: "预算已批准", deferred: "已暂缓",
+    finished: "本轮创建已结束", interrupted: "已中断，需核对已提交数量",
 };
 const modeLabels: Record<string, string> = {
   create: "创建专用数据", select_or_create: "优先复用已有数据，不足时补齐",
@@ -181,9 +181,9 @@ function planProgress(plan: Plan) {
 }
 function planState(plan: Plan) {
   if (plan.state !== "approved") return planLabels[plan.state] || plan.state;
-  if (plan.operations.some((operation) => operation.state !== "verified")) return "预算已批准 · 正在准备数据";
+  if (plan.operations.some((operation) => operation.state !== "verified")) return "预算已批准 · 测试中按需创建";
   if (plan.operations.length) return "预算已批准 · 写入已回查";
-  return "预算已批准 · 等待准备结果";
+  return "预算已批准 · 执行到用例时创建";
 }
 function matchesQuery(plan: Plan, item: Item, term: string) {
   if (!term) return true;
@@ -235,7 +235,7 @@ watch(() => props.ticketId, () => {
     <div class="budget-head">
       <div>
         <h2>数据创建计划与流水</h2>
-        <p class="budget-intro">自动批准上限 {{ data?.automaticLimit ?? 100 }} 条，本单已使用或预留 {{ data?.allocated ?? 0 }} 条。列表只展示测试数据，不展示账号凭据。</p>
+        <p class="budget-intro">单个数据项不超过 {{ data?.automaticLimit ?? 100 }} 条时直接随用例执行创建；大批量数据需确认后放行。本单已使用或预留 {{ data?.allocated ?? 0 }} 条，列表只展示测试数据，不展示账号凭据。</p>
       </div>
       <button class="btn small" type="button" @click="refresh">刷新</button>
     </div>
@@ -262,7 +262,7 @@ watch(() => props.ticketId, () => {
             </div>
             <div class="budget-metric positive">
               <span>已有足够样本</span><strong>{{ planStats(plan).existing }}</strong>
-              <small>准备阶段登记为复用</small>
+              <small>执行时核验到已有样本，登记为复用</small>
             </div>
             <div class="budget-metric">
               <span>本轮已创建</span><strong>{{ planStats(plan).created }}</strong>
@@ -305,7 +305,7 @@ watch(() => props.ticketId, () => {
 
           <div v-if="visibleItems(plan).length" class="budget-table">
             <table class="budget-items-table">
-              <thead><tr><th>关联用例</th><th>需要准备的数据</th><th>已有样本</th><th>本轮新增</th><th>当前状态</th></tr></thead>
+              <thead><tr><th>关联用例</th><th>测试所需数据</th><th>已有样本</th><th>本轮新增</th><th>当前状态</th></tr></thead>
               <tbody>
                 <tr v-for="item in visibleItems(plan)" :key="item.id">
                   <td class="budget-case-cell">
@@ -338,7 +338,7 @@ watch(() => props.ticketId, () => {
             <small>只记录通过平台启动器实际预留、创建和回查的数据。</small>
           </div>
           <p v-if="!plan.operations.length" class="budget-empty-note">
-            {{ plan.state === "pending" ? "预算尚未批准，平台不会创建数据。" : "当前尚无受控写入记录。已有样本会在本轮准备完成后登记为复用。" }}
+            {{ plan.state === "pending" ? "预算尚未批准，平台不会创建数据。" : "当前尚无受控写入记录。已有样本会在执行到对应用例时核验并登记为复用。" }}
           </p>
           <div v-else class="budget-table">
             <table class="budget-operations-table">
