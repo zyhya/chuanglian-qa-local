@@ -77,8 +77,15 @@ def plan_items(plans):
                 continue
             required = r.get("expected_count")
             maximum = r.get("max_create", required)
-            if maximum is None and not re.search(r"批量|万条|多条|大量|\d+\s*[条行个]", str(r.get("prepare", "")) + str(r.get("fallback_create", ""))):
-                maximum = 1
+            if maximum is None:
+                text = str(r.get("prepare", "")) + str(r.get("fallback_create", ""))
+                explicit_bulk = re.search(r"大批量|批量|万条|大量", text)
+                explicit_large_count = any(
+                    int(number) > automatic_limit()
+                    for number in re.findall(r"(?<!\d)(\d+)\s*[条行个笔]", text)
+                )
+                if not (explicit_bulk or explicit_large_count):
+                    maximum = 1
             if required is None:
                 required = maximum
             items.append({"id": code + ":" + r["key"], "case": code, "key": r["key"],

@@ -32,6 +32,27 @@ def test_plan_uses_verified_gap_and_preserves_unknown(tmp_path):
     assert not budget.inventory_results(tmp_path, "inventory.json", "other", items)
 
 
+def test_bulk_detection_ignores_small_incidental_counts():
+    plans = {
+        "FU-012": [{"key":"lead_void", "mode":"select_or_create",
+                    "prepare":"必要时由顾问写多条不同结果跟进",
+                    "fallback_create":"作废其中一条有效跟进"}],
+        "OR-003": [{"key":"order_products", "mode":"select_or_create",
+                    "condition":"存在2个可售产品",
+                    "prepare":"添加购买行与赠课行",
+                    "fallback_create":"添加购买行与赠课行至合计 10 行、数量填 1 与 99999 等边界"}],
+        "BULK-1": [{"key":"leads", "mode":"select_or_create",
+                     "prepare":"批量导入测试数据", "fallback_create":""}],
+        "BULK-2": [{"key":"leads", "mode":"create",
+                     "prepare":"创建 101 条线索", "fallback_create":""}],
+    }
+    items = {item["id"]: item for item in budget.plan_items(plans)}
+    assert items["FU-012:lead_void"]["maximum"] == 1
+    assert items["OR-003:order_products"]["maximum"] == 1
+    assert items["BULK-1:leads"]["maximum"] is None
+    assert items["BULK-2:leads"]["maximum"] is None
+
+
 def test_ledger_reserves_only_verified_gap_and_never_retries_unknown(tmp_path):
     ledger = tmp_path / "ledger.sqlite3"
     runtime.initialize(ledger, {"C1:leads": {"mode": "select_or_create", "maximum": 5}}, 5)
