@@ -73,6 +73,7 @@ async def test_manual_case_issue_flow_uses_manual_verification(platform):
     assert issue["manual"] is True and issue["manualCase"] is True
     assert issue["sources"][0]["code"] == "M1"
     assert issue["record"]["actual"] == body["actual"]
+    assert issue["record"]["reporter"] == "平台"
     automatic_issue = next(row for row in (await book())["issues"] if row["id"] == automatic_id)
     assert automatic_issue["manual"] is True and automatic_issue["manualCase"] is False
     case = next(row for row in (await client.get(root + "/casework")).json()["cases"] if row["id"] == "M1")

@@ -116,7 +116,7 @@ class Feed:
                         if not user:
                             yield "event: expired\ndata: {}\n\n"
                             return
-                        if not roles.allowed(user, "tickets"):
+                        if not roles.allowed(user, "tickets", "case-list", "defect-list"):
                             ticket_id = 0
                         verified = monotonic()
                     generation = self.generation

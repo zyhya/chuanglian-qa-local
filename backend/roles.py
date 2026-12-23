@@ -5,6 +5,8 @@ import json
 MENUS = {
     "home": "工作台",
     "tickets": "提测列表",
+    "case-list": "用例列表",
+    "defect-list": "缺陷列表",
     "my-tickets": "我的提测",
     "notifications": "消息通知",
     "projects": "项目管理",
@@ -32,9 +34,12 @@ PERSONAL_TICKET_READS = {
     "/api/tickets/{tid}/retest-options/{pid}",
     "/api/tickets/{ticket_id}/issues/{issue_id}/evidence",
     "/api/tickets/{ticket_id}/issues/{issue_id}/evidence/{key}",
+    "/api/tickets/{tid}/issue-intakes/{intake}",
     "/api/files/{ticket_id}/{kind}",
 }
 PERSONAL_DEFECT_POSTS = {
+    "/api/tickets/{tid}/issue-intakes",
+    "/api/tickets/{tid}/issue-intakes/{intake}/confirm",
     "/api/tickets/{tid}/manual-issues",
     "/api/tickets/{tid}/issues/{iid}",
     "/api/tickets/{tid}/issues/batch",
@@ -57,6 +62,9 @@ def setup(db):
             account_id INTEGER PRIMARY KEY REFERENCES submitter_accounts(id),
             role_id INTEGER NOT NULL REFERENCES workspace_roles(id)
         );
+        CREATE TABLE IF NOT EXISTS workspace_role_migrations(
+            name TEXT PRIMARY KEY
+        );
     """)
     if not db.execute("SELECT 1 FROM workspace_roles WHERE builtin=1").fetchone():
         db.execute("INSERT OR IGNORE INTO workspace_roles(name,menus,builtin) VALUES(?,?,1)",
@@ -65,6 +73,20 @@ def setup(db):
         INSERT OR IGNORE INTO workspace_account_roles
         SELECT a.id,r.id FROM submitter_accounts a CROSS JOIN workspace_roles r WHERE r.builtin=1
     """)
+    if not db.execute(
+        "SELECT 1 FROM workspace_role_migrations WHERE name='ticket-resource-menus-v1'"
+    ).fetchone():
+        for row in db.execute("SELECT id,menus FROM workspace_roles").fetchall():
+            menus = json.loads(row["menus"])
+            if "tickets" in menus and ({"case-list", "defect-list"} - set(menus)):
+                selected = set(menus) | {"case-list", "defect-list"}
+                db.execute(
+                    "UPDATE workspace_roles SET menus=? WHERE id=?",
+                    (json.dumps([key for key in MENUS if key in selected]), row["id"]),
+                )
+        db.execute(
+            "INSERT INTO workspace_role_migrations VALUES('ticket-resource-menus-v1')"
+        )
 
 
 def menu_set(user):
@@ -148,7 +170,41 @@ def route_menus(path, method, kind=None):
     group = path.removeprefix("/api/").split("/", 1)[0]
     if group == "tickets":
         if path == "/api/tickets" and method == "GET":
-            return ("tickets", "home", "projects")
+            return ("tickets", "home", "projects", "case-list", "defect-list")
+        if path == "/api/tickets/{ticket_id}" and method == "GET":
+            return ("tickets", "case-list", "defect-list")
+        if path == "/api/tickets/{ticket_id}/casework/export/{kind}":
+            return ("tickets", "case-list") if kind == "cases" else ("tickets", "defect-list")
+        if path == "/api/tickets/{ticket_id}/casework/files/{batch}/{kind}":
+            return ("tickets", "case-list", "defect-list")
+        if path == "/api/tickets/{tid}/manual-issues":
+            return ("tickets", "case-list", "defect-list")
+        if path in {
+            "/api/tickets/{ticket_id}/casework",
+            "/api/tickets/{ticket_id}/casework/activity",
+            "/api/tickets/{ticket_id}/casework/manual-pass",
+            "/api/tickets/{ticket_id}/casework/manual-pass/batch",
+            "/api/tickets/{ticket_id}/case-runs",
+        } or path.startswith("/api/tickets/{tid}/review"):
+            return ("tickets", "case-list")
+        if path in {
+            "/api/tickets/{tid}/quality",
+            "/api/tickets/{tid}/issues",
+            "/api/tickets/{tid}/issues/batch",
+            "/api/tickets/{tid}/issues/{iid}",
+            "/api/tickets/{tid}/issues/{iid}/analyses",
+            "/api/tickets/{tid}/issues/{iid}/retests",
+            "/api/tickets/{tid}/retest-options/{pid}",
+            "/api/tickets/{tid}/regression-suggestions",
+            "/api/tickets/{tid}/issue-intakes",
+            "/api/tickets/{tid}/issue-intakes/{intake}",
+            "/api/tickets/{tid}/issue-intakes/{intake}/confirm",
+            "/api/tickets/{ticket_id}/issues/{issue_id}/evidence",
+            "/api/tickets/{ticket_id}/issues/{issue_id}/evidence/{key}",
+            "/api/tickets/{ticket_id}/casework/defects.xlsx",
+            "/api/tickets/{ticket_id}/impact-analysis",
+        }:
+            return ("tickets", "defect-list")
         return ("tickets",)
     if group == "files":
         return ("tickets",)
@@ -162,12 +218,12 @@ def route_menus(path, method, kind=None):
         return ("tickets", "accounts")
     if group in ("products", "projects", "environments", "databases"):
         if method == "GET" and path.rsplit("/", 1)[-1] in {"version-names", "versions", "library", "suites"}:
-            return ("tickets", "projects")
+            return ("tickets", "projects", "case-list", "defect-list")
         return ("projects",)
     if group == "case-library":
-        return ("projects",)
+        return ("projects", "case-list") if method == "GET" or path.endswith("/parse") else ("projects",)
     if group == "preflight":
-        return ("tickets", "projects")
+        return ("tickets", "projects", "case-list", "defect-list")
     if group == "test-accounts":
         return ("tickets", "projects")
     if group in ("models", "agents"):
@@ -176,7 +232,7 @@ def route_menus(path, method, kind=None):
         return ("agents", "tickets") if method == "GET" else ("agents",)
     if group == "catalog":
         if method == "GET":
-            return ("projects", "models", "agents", "tickets", "runner")
+            return ("projects", "models", "agents", "tickets", "runner", "case-list", "defect-list")
         return ({"products": "projects", "environments": "projects"}.get(kind, kind),) if kind else ()
     if group in ("workspace", "changes", "runner"):
         return tuple(set(MENUS) - PERSONAL)

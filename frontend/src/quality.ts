@@ -5,6 +5,7 @@ import type { Case, Outcome } from "./casework";
 import { api } from "./api";
 import { demoCaseBook, demoCases, demoExecutionBlock, recordDemoManualOutcome } from "./demoDossier";
 import { isSmoke, smokeRemark } from "./caseMeta";
+import type { ConfirmedIssue, IntakeDraft } from "./issueIntake";
 
 export type Definition = Record<string, any>;
 export type Revision = {
@@ -75,6 +76,8 @@ export type Issue = {
   sources: { ref: string; code: string; manual?: boolean; manualCase?: boolean }[];
   manual?: boolean;
   manualCase?: boolean;
+  manualVerify?: boolean;
+  ai?: boolean;
 };
 export type Source = {
   kind: string;
@@ -1161,9 +1164,9 @@ export const issueActions: Record<string, string[]> = {
   verified: ["close", "again", "dismiss"],
   closed: ["reopen"],
 };
-export function issueActionsFor(i: Pick<Issue, "state" | "manualCase">) {
+export function issueActionsFor(i: Pick<Issue, "state" | "manualCase" | "manualVerify">) {
   const actions = issueActions[i.state] ?? [];
-  if (!i.manualCase) return actions;
+  if (!i.manualCase && !i.manualVerify) return actions;
   if (i.state === "ready") return actions.map(action => action === "retest" ? "manualVerify" : action);
   if (i.state === "verified") return actions.filter(action => action !== "again");
   return actions;
@@ -1277,6 +1280,7 @@ async function syncDemoIssues(t: Ticket) {
           evidence: raw["证据"],
           data: raw["测试数据/记录"],
           environment: raw["环境/版本"],
+          reporter: "平台",
         },
       });
       d.reports[ref] = report;
@@ -1516,6 +1520,7 @@ export async function createManualIssue(
       data: input.data,
       severity: input.severity,
       severityReason: input.severityReason,
+      reporter: "平台",
     },
   });
   write(t.id, d);
@@ -1530,6 +1535,75 @@ export async function createManualIssue(
   });
   changed.value++;
   return { id, number, state: "draft" };
+}
+
+export async function confirmIssueIntake(
+  space: Space,
+  t: Ticket,
+  intakeId: number,
+  items: IntakeDraft[],
+  reporter = "平台",
+): Promise<{ issues: ConfirmedIssue[]; alreadyConfirmed: boolean }> {
+  if (space === "team") {
+    const result = await api("tickets/" + t.id + "/issue-intakes/" + intakeId + "/confirm", "POST", { items });
+    changed.value++;
+    return result as { issues: ConfirmedIssue[]; alreadyConfirmed: boolean };
+  }
+  const productId = t.productId;
+  if (!productId) throw Error("本提测单尚未关联所属产品，请先补齐产品信息");
+  const d = await syncDemoIssues(t);
+  const base = Math.max(0, ...d.issues.map(issue => issue.id));
+  const at = Date.now();
+  const created = items.map((item, index): Issue => {
+    const id = base + index + 1;
+    const defaults = issueDefaults(t, id);
+    return {
+      ...defaults,
+      id,
+      originRef: primaryRef(t),
+      productId,
+      state: "draft",
+      external: "",
+      manual: true,
+      manualVerify: true,
+      ai: true,
+      sources: [],
+      events: [{
+        at,
+        actor: "示例 AI",
+        action: "report",
+        detail: "AI 根据粘贴文案登记缺陷",
+        previous: "",
+        state: "draft",
+      }],
+      record: {
+        module: item.module || "未归类",
+        title: item.title,
+        version: t.version,
+        environments: t.testEnvironments ?? [],
+        environmentIds: t.environmentIds ?? [],
+        steps: item.steps,
+        preconditions: item.preconditions,
+        expected: item.expected,
+        actual: item.actual,
+        evidence: item.evidenceNote,
+        data: item.data,
+        severity: item.severity,
+        severityReason: item.severityReason,
+        reporter,
+        origin: "ai-text",
+        sourceText: item.sourceText,
+        intakeId,
+      },
+    };
+  });
+  d.issues.unshift(...created);
+  write(t.id, d);
+  changed.value++;
+  return {
+    issues: created.map((issue) => ({ id: issue.id, number: issue.number })),
+    alreadyConfirmed: false,
+  };
 }
 export async function updateIssue(
   space: Space,

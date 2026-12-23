@@ -41,7 +41,7 @@ from .runner import Runner, import_history, restore_review_confirmations
 from .store import Store, now, public
 from . import chat_execution, chat_executor, issue_evidence, overall_report, regression, ticket_chat
 from . import accounts, casework, casefiles, changes, data_preparation, defects, defect_analysis, delivery_selection, environment_accounts, execution_reports, preflight, providers, quality, requirement_qa, review_preflight, roles, skill_library, skill_reports, submitters, workspace_read
-from . import product_datasets, ticket_drafts, stage_usage, data_budget, api_data_library
+from . import product_datasets, ticket_drafts, stage_usage, data_budget, api_data_library, issue_intake
 
 ROOT = Path(__file__).resolve().parents[1]
 Address = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
@@ -409,8 +409,10 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
         )
         app.state.defect_analysis = defect_analysis.AnalysisService()
         app.state.delivery_selection = delivery_selection.SelectionService()
+        app.state.issue_intake = issue_intake.IssueIntakeService()
         await run_in_threadpool(data_budget.recover, store)
         await run_in_threadpool(delivery_selection.recover, store)
+        await run_in_threadpool(issue_intake.recover, store)
         runner = Runner(store)
         await run_in_threadpool(import_history, store)
         await run_in_threadpool(restore_review_confirmations, store)
@@ -429,6 +431,7 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
         finally:
             await execution_chat.close()
             await app.state.delivery_selection.close()
+            await app.state.issue_intake.close()
             for task in tasks:
                 task.cancel()
             for task in tasks:
@@ -991,7 +994,7 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
         version: Annotated[str | None, Query(min_length=1, max_length=80)] = None,
         user=Depends(require_user),
     ):
-        if not roles.allowed(user, "tickets", "home") and product_id is None:
+        if not roles.allowed(user, "tickets", "home", "case-list", "defect-list") and product_id is None:
             raise HTTPException(403, "请从产品页面查看关联提测")
         return workspace_read.tickets(
             request.app.state.store, page, size, q, status, reports,
@@ -1221,7 +1224,7 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
                 ticket.pop("testAccounts", None)
                 ticket["testLoginCount"] = sum(e["testLoginCount"] for e in envs)
                 ticket["hasTestLogin"] = bool(ticket["testLoginCount"])
-            return ticket if roles.allowed(user, "tickets") else workspace_read.personal_detail(ticket)
+            return ticket if roles.allowed(user, "tickets", "case-list", "defect-list") else workspace_read.personal_detail(ticket)
 
     @api.get("/catalog")
     def get_catalog(
@@ -1233,7 +1236,7 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
         store = request.app.state.store
         if user["role"] != "superadmin":
             permitted = set()
-            if roles.allowed(user, "tickets", "projects"):
+            if roles.allowed(user, "tickets", "projects", "case-list", "defect-list"):
                 permitted.update(("projects", "products", "environments"))
             if roles.allowed(user, "tickets", "agents", "models", "runner"):
                 permitted.update(("agents", "models"))

@@ -2,6 +2,7 @@
 import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import {
   Activity,
+  Bug,
   Bot,
   Bell,
   Shield,
@@ -16,6 +17,7 @@ import {
   Cpu,
   Folder,
   LayoutDashboard,
+  ListChecks,
   Menu,
   LogOut,
   Plus,
@@ -31,6 +33,7 @@ import {
   readTicketDraft, ticketDraftKey, type DraftRow, type DraftSubmission,
 } from "./ticketDraft";
 import TicketDetails from "./TicketDetails.vue";
+import StandaloneTicketPage from "./StandaloneTicketPage.vue";
 import TicketChatDrawer from "./TicketChatDrawer.vue";
 import { demoRegression, demoRegressionOptions, type RegressionInput } from "./regression";
 import ManualExecution from "./ManualExecution.vue";
@@ -101,6 +104,8 @@ import { advanceDemoQueue, newDemo, seedTickets, prepareDemoExamples, completeSa
 const workspaceItems = [
   { id: "home", name: "工作台", icon: LayoutDashboard },
   { id: "tickets", name: "提测列表", icon: ClipboardList },
+  { id: "case-list", name: "用例列表", icon: ListChecks },
+  { id: "defect-list", name: "缺陷列表", icon: Bug },
   { id: "my-tickets", name: "我的提测", icon: ClipboardList },
   { id: "notifications", name: "消息通知", icon: Bell },
 ] as const;
@@ -449,7 +454,8 @@ function sync() {
       selectedVersion.value = decodeURIComponent(version);
     } catch {}
   }
-  selectedId.value = p === "tickets" || p === "home" || demoPersonal.value || oldReports ? ticketId : 0;
+  selectedId.value = p === "tickets" || p === "home" || p === "case-list" || p === "defect-list"
+    || demoPersonal.value || oldReports ? ticketId : 0;
   form.value = p === "tickets" && id === "new";
   resumeDraft.value = form.value && section === "draft";
   selectedDraftId.value = resumeDraft.value && child && /^[a-f0-9-]{36}$/i.test(child) ? child : undefined;
@@ -459,7 +465,8 @@ function sync() {
     submitKey = "";
     initial.value = undefined;
   }
-  ticketSection.value = oldReports ? "report" : Object.hasOwn(ticketSections, section) ? section as TicketSection : "details";
+  ticketSection.value = oldReports ? "report" : p === "case-list" ? "cases" : p === "defect-list" ? "defects"
+    : Object.hasOwn(ticketSections, section) ? section as TicketSection : "details";
   reportRef.value = undefined;
   if ((p === "tickets" || demoPersonal.value) && section === "report" && child) {
     try { reportRef.value = decodeURIComponent(child); } catch {}
@@ -488,6 +495,9 @@ function navigate(p: Page, k: TicketFilter = "all") {
   search.value = "";
   pageNum.value = 1;
   go(space.value, p);
+}
+function selectStandaloneTicket(id: number) {
+  go(space.value, page.value, id || undefined);
 }
 function switchSpace(s: Space) {
   filter.value = "all";
@@ -580,7 +590,7 @@ const loadedKinds = new Set<string>();
 const configKinds = computed(() =>
   form.value
     ? "projects,products,environments,models,agents"
-    : selectedId.value && ["report","runs","defects"].includes(ticketSection.value) ? "projects,products,environments"
+    : selectedId.value && (["case-list", "defect-list"].includes(page.value) || ["report","runs","defects"].includes(ticketSection.value)) ? "projects,products,environments"
     : catalogKind.value === "products" ? (libraryPage.value ? "products,projects,environments" : "products,projects")
     : catalogKind.value === "environments" ? "environments,products,projects"
     : (catalogKind.value === "agents" || catalogKind.value === "models")
@@ -1429,7 +1439,7 @@ async function logout() {
             >工作空间</span
           ><span class="mobile-brand">创联教育自动化测试平台</span
           ><span class="slash">/</span
-          ><b>{{ selectedId ? ticketSections[ticketSection] : nav.find((n) => n.id === page)?.name }}</b>
+          ><b>{{ selectedId && !['case-list', 'defect-list'].includes(page) ? ticketSections[ticketSection] : nav.find((n) => n.id === page)?.name }}</b>
         </div>
         <div class="top-actions">
           <span class="date"><CalendarDays :size="15" />{{ day }}</span
@@ -1464,7 +1474,7 @@ async function logout() {
             <span aria-current="page">{{ currentProduct.name }}</span>
           </template>
         </nav>
-        <div v-if="!selectedId && !form && page !== 'accounts' && (demoPersonal || !personalMenus.includes(page))" class="page-head" :class="{ 'demo-personal-head': demoPersonal }">
+        <div v-if="!selectedId && !form && page !== 'accounts' && page !== 'case-list' && page !== 'defect-list' && (demoPersonal || !personalMenus.includes(page))" class="page-head" :class="{ 'demo-personal-head': demoPersonal }">
           <div>
             <h1>{{ title }}</h1>
             <p>
@@ -1518,7 +1528,7 @@ async function logout() {
             >打开本机团队平台</a
           >
         </div>
-        <template v-if="!form && !selectedId">
+        <template v-if="!form && !selectedId && page !== 'case-list' && page !== 'defect-list'">
         <Trend
           v-if="page === 'home'"
           :records="trendRecords"
@@ -1622,7 +1632,10 @@ async function logout() {
           </template>
         </TicketList>
         </template>
-        <TicketDetails v-if="selected && !form" :key="space+'-'+page+'-'+selected.id" :ticket="selected" :catalog="catalog" :revisions="revisions" :space="space" :section="ticketSection" :report-ref="reportRef"
+        <StandaloneTicketPage v-if="!form && (page === 'case-list' || page === 'defect-list')"
+          :kind="page" :space="space" :catalog="catalog" :revisions="revisions" :selected-id="selectedId"
+          :ticket="selected" :demo-tickets="demo ? demoRecords : undefined" @select="selectStandaloneTicket" />
+        <TicketDetails v-if="selected && !form && page !== 'case-list' && page !== 'defect-list'" :key="space+'-'+page+'-'+selected.id" :ticket="selected" :catalog="catalog" :revisions="revisions" :space="space" :section="ticketSection" :report-ref="reportRef"
           :execution-chat-allowed="demo || user?.role === 'superadmin'"
           :personal="demoPersonal ? { listHref: '#demo/my-tickets', backLabel: '我的提测', ticketHref: '#demo/my-tickets/' + selected.id, questionsOnly: false, fromInbox: false } : undefined"
           @repeat="start(selected)" @refresh-ticket="refreshTicketDetail" @repository-saved="repositorySaved"

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { Download, Filter, Search } from "lucide-vue-next";
+import { Download, Filter, Search, Sparkles } from "lucide-vue-next";
 import {
   actionNames,
   batchIssueActions,
@@ -26,6 +26,7 @@ import type { RepositoryUpdate, Space, Ticket } from "./tickets";
 import Modal from "./Modal.vue";
 import CodeAnalysis from "./CodeAnalysis.vue";
 import DefectEvidence from "./DefectEvidence.vue";
+import AiDefectModal from "./AiDefectModal.vue";
 import "./ticketCases.css";
 
 const p = defineProps<{
@@ -45,6 +46,7 @@ const query = ref(""),
   page = ref(1);
 const severityLevels = ["致命", "严重", "一般", "轻微"];
 const severity = (i: Issue) => text(i.record.severity) || "待评估";
+const reporter = (i: Issue) => text(i.record.reporter) || "平台";
 function severityRank(i: Issue) {
   const label = severity(i).trim().toLowerCase();
   if (label === "待评估") return 5;
@@ -85,6 +87,7 @@ const selected = ref<Issue>(),
 const busy = ref(false),
   error = ref(""),
   notice = ref("");
+const aiOpen = ref(false);
 const picked = ref(new Map<number, Issue>());
 const batchRows = ref<Issue[]>([]);
 const batchMode = ref<BatchIssueAction>();
@@ -164,12 +167,19 @@ const evidenceFiles = computed(() =>
   ),
 );
 const infoFields: Record<string, string> = {
+  module: "测试模块",
+  reporter: "提出人",
   preconditions: "前置条件",
   steps: "复现步骤",
   expected: "预期结果",
   actual: "实际结果",
   data: "测试数据",
 };
+function aiCreated(count: number) {
+  aiOpen.value = false;
+  notice.value = `AI 已识别并创建 ${count} 条待确认缺陷`;
+  emit("updated");
+}
 const editable = { title: "缺陷标题", ...infoFields };
 const date = (n: number) =>
   new Date(n).toLocaleString("zh-CN", { hour12: false });
@@ -295,6 +305,9 @@ async function download(xlsx: boolean) {
         缺陷记录 <span class="count">{{ book.issues.length }}</span>
       </h2>
       <div class="case-utilities">
+        <button v-if="!readOnly && ticket.productId" class="case-utility" type="button" @click="aiOpen = true">
+          <Sparkles :size="15" aria-hidden="true" />AI 文案建缺陷
+        </button>
         <a
           v-if="!readOnly && !personal"
           class="case-utility"
@@ -380,6 +393,7 @@ async function download(xlsx: boolean) {
           <th class="defect-name">缺陷标题</th>
           <th class="defect-severity" :aria-sort="severityOrder ? severityOrder === 'high' ? 'descending' : 'ascending' : 'none'">严重程度</th>
           <th class="defect-state">状态</th>
+          <th class="defect-reporter">提出人</th>
           <th class="defect-handler">处理人</th>
           <th v-if="!readOnly">操作</th>
         </tr>
@@ -414,10 +428,14 @@ async function download(xlsx: boolean) {
               issueStates[i.state]
             }}</span>
             <small v-if="i.manualCase" class="manual-label">手动用例</small>
+            <small v-else-if="i.ai" class="manual-label">AI 建单</small>
             <small v-else-if="i.manual" class="manual-label">手工登记</small>
             <small v-if="dismissedFrom(i)" class="dismissed-label"
               >非缺陷</small
             >
+          </td>
+          <td class="defect-reporter">
+            <span class="handler" :title="reporter(i)">{{ reporter(i) }}</span>
           </td>
           <td class="defect-handler">
             <span class="handler" :title="i.handler">{{
@@ -491,6 +509,9 @@ async function download(xlsx: boolean) {
       </div>
     </footer>
   </section>
+
+  <AiDefectModal v-if="aiOpen" :space="space" :ticket="ticket"
+    @close="aiOpen = false" @created="aiCreated" />
 
   <Modal v-if="batchMode" :title="batchMode === 'dismiss' ? '确认批量直接关闭' : '批量' + actionNames[batchMode]"
     :subtitle="`共 ${batchRows.length} 条缺陷`" @close="closeBatch">
@@ -623,7 +644,7 @@ async function download(xlsx: boolean) {
           <label class="field" v-for="(label, k) in editable" :key="k"
             >{{ label }}
             <b v-if="['title', 'steps', 'expected', 'actual'].includes(k)">*</b>
-            <input v-if="k === 'title'" v-model.trim="fields[k]" required />
+            <input v-if="k === 'title'" v-model.trim="fields[k]" required maxlength="300" />
             <textarea
               v-else
               v-model="fields[k]"
@@ -651,9 +672,10 @@ async function download(xlsx: boolean) {
           </label>
         </template>
         <template v-if="mode === 'manualVerify'">
-          <p>
+          <p v-if="issue.manualCase">
             确认已按原缺陷场景完成人工复测且结果通过？提交后缺陷进入「待关闭」，关联手动用例更新为「已通过」。
           </p>
+          <p v-else>确认已完成人工复测且结果通过？提交后缺陷进入「待关闭」。</p>
           <label class="field">复测备注（选填）
             <textarea v-model.trim="form.remark" maxlength="2000" rows="3"
               placeholder="填写复测环境、验证结果或补充说明" />
@@ -717,6 +739,10 @@ async function download(xlsx: boolean) {
         </p>
         <template v-if="mode === 'detail'">
           <dl class="defect-facts">
+            <template v-if="issue.record.sourceText">
+              <dt>来源文案</dt>
+              <dd>{{ text(issue.record.sourceText) }}</dd>
+            </template>
             <template v-for="(label, k) in infoFields" :key="k"
               ><dt>{{ label }}</dt>
               <dd>{{ text(issue.record[k]) || "—" }}</dd></template
@@ -890,6 +916,9 @@ async function download(xlsx: boolean) {
 }
 .defect-table .defect-state {
   width: 100px;
+}
+.defect-table .defect-reporter {
+  width: 10%;
 }
 .defect-table .defect-handler {
   width: 10%;
@@ -1101,8 +1130,14 @@ summary {
     flex: 1 1 100%;
   }
   .defect-table tr .defect-severity,
+  .defect-table tr .defect-reporter,
   .defect-table tr .defect-handler {
     order: 3;
+  }
+  .defect-table tr .defect-reporter::before {
+    content: "提出人 ";
+    font-size: 12px;
+    color: var(--secondary);
   }
   .defect-table tr .defect-handler::before {
     content: "处理人 ";

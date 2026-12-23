@@ -214,6 +214,7 @@ def create(db, tid, body, images, user):
         "data": body.data,
         "severity": body.severity,
         "severityReason": body.severityReason,
+        "reporter": "平台",
     }
     now = q.stamp()
     iid = db.execute(
@@ -282,6 +283,17 @@ def is_manual_issue(db, iid):
         "SELECT 1 FROM qa_issue_sources WHERE issue=? AND json_extract(snapshot,'$.manualCase')=1 LIMIT 1",
         (iid,),
     ).fetchone())
+
+
+def is_text_issue(db, iid):
+    row = db.execute(
+        "SELECT json_extract(record,'$.origin') FROM qa_issues WHERE id=?", (iid,)
+    ).fetchone()
+    return bool(row and row[0] == "ai-text")
+
+
+def requires_manual_verify(db, iid):
+    return is_manual_issue(db, iid) or is_text_issue(db, iid)
 
 
 def sync_manual_cases(db, tid, iid, *, passed, remark=""):

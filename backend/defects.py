@@ -28,6 +28,7 @@ FIELDS = dict(
     severity="严重程度",
     environment="环境/版本",
     module="测试模块",
+    reporter="提出人",
 )
 ISSUES = """CREATE TABLE IF NOT EXISTS qa_issues(
     id INTEGER PRIMARY KEY, ticket INTEGER NOT NULL REFERENCES tickets(id), product INTEGER REFERENCES products(id),
@@ -61,6 +62,11 @@ def setup(db):
                 db.execute(f"ALTER TABLE {name}_new RENAME TO {name}")
         db.execute(
             "CREATE INDEX IF NOT EXISTS qa_source_issue ON qa_issue_sources(issue)"
+        )
+        db.execute(
+            """UPDATE qa_issues
+               SET record=json_set(record,'$.reporter','平台')
+               WHERE coalesce(json_extract(record,'$.reporter'),'')=''"""
         )
         db.execute("""CREATE TABLE IF NOT EXISTS qa_issue_events(
             id INTEGER PRIMARY KEY, issue INTEGER NOT NULL REFERENCES qa_issues(id), at INTEGER NOT NULL,
@@ -119,6 +125,7 @@ def source_record(target, source):
         evidence=o.get("evidence", []),
         data=d.get("测试数据") or o.get("test_data", ""),
         severity=PENDING_SEVERITY,
+        reporter="平台",
     )
 
 

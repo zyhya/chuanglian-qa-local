@@ -25,6 +25,7 @@ from . import (
     defect_analysis,
     defects,
     delivery_selection,
+    issue_intake,
     manual_issues,
     preflight,
     product_cases,
@@ -398,6 +399,47 @@ def routes(same_origin, require_user):
     def save_approved(tid: int, body: Selection, request: Request):
         with errors(), q.transaction(request.app.state.store, True) as db:
             return {"ids": q.import_approved(db, tid, body.choices, body.tags)}
+
+    @api.post("/tickets/{tid}/issue-intakes", status_code=202, dependencies=write)
+    async def create_issue_intake(
+        tid: int, body: issue_intake.IntakeRequest, request: Request, user: CurrentUser
+    ):
+        store = request.app.state.store
+        try:
+            with errors():
+                created = issue_intake.create(
+                    store, tid, body.requestId, body.reporter, body.text,
+                    user,
+                )
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from None
+        if created["state"] == "analyzing":
+            request.app.state.issue_intake.submit(store, created["id"])
+        return created
+
+    @api.get("/tickets/{tid}/issue-intakes/{intake}")
+    def read_issue_intake(tid: int, intake: int, request: Request, user: CurrentUser):
+        try:
+            with errors(), q.transaction(request.app.state.store) as db:
+                retests.check_access(db, tid, user)
+                return issue_intake.get(db, tid, intake)
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from None
+
+    @api.post("/tickets/{tid}/issue-intakes/{intake}/confirm", dependencies=write)
+    def confirm_issue_intake(
+        tid: int, intake: int, body: issue_intake.ConfirmRequest, request: Request,
+        user: CurrentUser,
+    ):
+        try:
+            with errors(), q.transaction(request.app.state.store, True) as db:
+                retests.check_access(db, tid, user)
+                return issue_intake.confirm(
+                    db, tid, intake, body,
+                    user.get("displayName") or user.get("username") or "QA",
+                )
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from None
 
     @api.get("/tickets/{tid}/quality")
     def book(tid: int, request: Request):
