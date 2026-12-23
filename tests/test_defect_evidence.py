@@ -15,6 +15,15 @@ PNG = b64decode(
 )
 
 
+def test_evidence_note_extracts_each_path_without_mixing_names():
+    note = "证据：evidence/one.png、./evidence/第二张.png；截图 evidence/original.png。"
+    assert list(issue_evidence.paths(note)) == [
+        "evidence/one.png",
+        "evidence/第二张.png",
+        "evidence/original.png",
+    ]
+
+
 def fixture(store, tid):
     root = store.directory / "runs"
     report = root / f"qa-{tid}-aabbccdd" / "reports" / f"qa-{tid}" / "batch"

@@ -15,6 +15,12 @@ TYPES = {
     ".log": "text/plain",
 }
 
+EVIDENCE_PATH = re.compile(
+    r"(?:^|[\s\u3000：:，,、；;（(\[`])"
+    r"((?:\./)?(?:evidence|reference|缺陷截图)/"
+    r"[^\s\u3000：:，,、；;。\"'<>（）()\[\]`]+)"
+)
+
 
 def batch_number(db, tid, ref):
     if not ref or not re.fullmatch(r"[tb][1-9]\d{0,17}", ref):
@@ -31,10 +37,12 @@ def paths(value):
         if not isinstance(part, str):
             continue
         for line in part.splitlines():
-            name = line.strip().replace("\\", "/").removeprefix("./")
-            path = PurePosixPath(name)
-            if safe_name(name) and path.suffix.lower() in TYPES:
-                yield name
+            candidates = [line.strip(), *EVIDENCE_PATH.findall(line)]
+            for candidate in dict.fromkeys(candidates):
+                name = candidate.replace("\\", "/").removeprefix("./")
+                path = PurePosixPath(name)
+                if safe_name(name) and path.suffix.lower() in TYPES:
+                    yield name
 
 
 def manifest(db, tid, iid):
