@@ -299,3 +299,29 @@ async def test_malformed_model_json_is_retried_once(monkeypatch):
     analyst = issue_intake.IssueIntakeAnalyst(object())
     assert await analyst.answer("fixture") == {"issues": [], "ignored": []}
     assert calls == 2
+
+
+def test_ai_profile_prefers_configured_api_model_then_platform_assistant(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    execution = {
+        "engine": "custom", "protocol": "openai-responses",
+        "baseUrl": "https://model.example.test/v1", "modelId": 4,
+        "code": "deepseek-v4.1-flash", "effort": "high",
+    }
+    store = SimpleNamespace(directory=tmp_path, model_key=lambda *args: "fixture-key")
+    direct = issue_intake.profile_for(store, execution)
+    assert direct.engine == "custom" and direct.model == "deepseek-v4.1-flash"
+
+    assistant = object()
+    monkeypatch.setattr(issue_intake.chat_executor, "resolve", lambda store: assistant)
+    fallback_store = SimpleNamespace(directory=tmp_path, model_key=lambda *args: None)
+    assert issue_intake.profile_for(fallback_store, execution) is assistant
+
+    def unavailable(store):
+        raise issue_intake.chat_executor.ChatUnavailable("未登录")
+
+    monkeypatch.setattr(issue_intake.chat_executor, "resolve", unavailable)
+    local = issue_intake.profile_for(fallback_store, {"engine": "codex", "code": "gpt-codex", "effort": "high"})
+    assert isinstance(local, defect_analysis.LocalAnalystProfile)
+    assert local.model == "gpt-codex" and local.effort == "high"

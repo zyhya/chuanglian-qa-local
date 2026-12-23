@@ -308,24 +308,27 @@ def confirm(db, tid, sid, body, actor):
 
 def profile_for(store, execution):
     engine = execution.get("engine", "codex")
+    if engine in providers.SERVICES and "codex" in providers.runtimes(
+        engine, execution.get("protocol")
+    ):
+        service = providers.service_config(engine, execution.get("baseUrl"), execution.get("protocol"))
+        key = store.model_key(
+            execution.get("modelId"), engine, execution.get("baseUrl", "")
+        ) or providers.environment_key(engine)
+        if key:
+            return chat_executor.ChatExecutor(
+                execution.get("code", ""), engine, service["name"], service["responses"],
+                execution.get("effort", ""), store.directory / "issue-intake-codex", None, key,
+            )
+    try:
+        return chat_executor.resolve(store)
+    except chat_executor.ChatUnavailable:
+        pass
     if engine == "codex":
         return defect_analysis.LocalAnalystProfile(
             execution.get("code", ""), execution.get("effort", "")
         )
-    if engine not in providers.SERVICES or "codex" not in providers.runtimes(
-        engine, execution.get("protocol")
-    ):
-        raise ValueError("AI 文案建缺陷需要执行器配置支持 Codex Responses 的模型，请联系平台管理员。")
-    service = providers.service_config(engine, execution.get("baseUrl"), execution.get("protocol"))
-    key = store.model_key(
-        execution.get("modelId"), engine, execution.get("baseUrl", "")
-    ) or providers.environment_key(engine)
-    if not key:
-        raise ValueError("AI 文案建缺陷使用的执行器模型缺少 API Key，请联系平台管理员。")
-    return chat_executor.ChatExecutor(
-        execution.get("code", ""), engine, service["name"], service["responses"],
-        execution.get("effort", ""), store.directory / "issue-intake-codex", None, key,
-    )
+    raise ValueError("AI 文案建缺陷需要执行器配置支持 Codex Responses 的 API 模型，请联系平台管理员。")
 
 
 def profile_label(profile):
