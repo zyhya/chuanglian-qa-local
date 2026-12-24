@@ -399,7 +399,7 @@ def valid_stress_metrics(batch, row, config):
     return False
 
 
-def scoped_results(root, manifest, *, partial=False):
+def scoped_results(root, manifest, *, partial=False, verify_data=True):
     batch = root / "reports" / manifest["project_id"] / manifest["run_id"]
     if not batch.resolve().is_relative_to(root.resolve()):
         return None
@@ -504,7 +504,8 @@ def scoped_results(root, manifest, *, partial=False):
             matched_tests.add(tests[0])
         return True
 
-    rows = data_outcomes(root, manifest, rows)
+    if verify_data:
+        rows = data_outcomes(root, manifest, rows)
     checked = [row for row in rows if verified(row)]
     if not partial and len(checked) != len(rows):
         return None

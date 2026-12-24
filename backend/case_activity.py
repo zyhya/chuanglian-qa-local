@@ -84,7 +84,7 @@ def observe_batch(root, manifest):
             if isinstance(code, str) and code in states:
                 states[code]["status"] = STARTED
     try:
-        partial = casefiles.scoped_results(root, manifest, partial=True)
+        partial = casefiles.scoped_results(root, manifest, partial=True, verify_data=False)
     except (OSError, ValueError, SyntaxError, KeyError, TypeError, RecursionError):
         partial = None
     for row in (partial or {}).get("rows", []):

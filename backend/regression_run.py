@@ -139,7 +139,7 @@ async def execute_groups(root, batch, plan, todo, kept, instructions, invoke, ch
         if casefiles.read_doc(root, batch / "execution_manifest.json") != plan or locked_files(batch, frozen.values()) != evidence:
             raise ExecutionBlocked("分组执行更改了原清单或既有证据。")
         document = casefiles.read_doc(root, batch / "execution_result.json") or {}
-        measured = casefiles.scoped_results(root, plan, partial=True) or {}
+        measured = casefiles.scoped_results(root, plan, partial=True, verify_data=False) or {}
         actual = {row["case_id"]: row for row in measured.get("rows", [])}
         if (actual.keys() != frozen.keys() | expected or len(document.get("cases", [])) != len(actual)
                 or any(actual.get(k) != v for k, v in frozen.items())):
@@ -163,7 +163,7 @@ async def execute_until_complete(root, batch, plan, definitions, instructions, i
     definitions_by_code = {str(row["用例编号"]): row for row in definitions}
 
     def measured():
-        result = casefiles.scoped_results(root, plan, partial=True) or {}
+        result = casefiles.scoped_results(root, plan, partial=True, verify_data=False) or {}
         return {
             row["case_id"]: row for row in result.get("rows", [])
             if row.get("status") != "待执行"
@@ -333,7 +333,7 @@ async def execute(root, job, definitions, instructions, invoke, stage, previous,
                         await case_scripts.execute(root, batch, job, plan, segment, completed, prepared, uncertain, check, redact)
                     else:
                         await execute_groups(root, batch, plan, segment, completed, instructions + suffix, invoke, check, size)
-                    measured = casefiles.scoped_results(root, plan, partial=True)
+                    measured = casefiles.scoped_results(root, plan, partial=True, verify_data=False)
                     if not measured:
                         raise ExecutionBlocked("本组执行缺少可核验的结果")
                     completed = measured["rows"]

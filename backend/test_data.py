@@ -110,9 +110,16 @@ def digest(obj):
 
 
 def context(project, job, definitions):
+    auxiliary = {value for value in job.get("auxiliaryEnvironmentIds") or () if type(value) is int}
+    selected = [
+        e for e in job.get("testEnvironments", [])
+        if type(e.get("id")) is int and e.get("id") not in auxiliary
+    ]
+    if not selected:
+        selected = [e for e in job.get("testEnvironments", []) if type(e.get("id")) is int]
     environments = [
         {"id": e["id"], "terminal": e.get("terminal", ""), "entry": e.get("entry", "")}
-        for e in job.get("testEnvironments", []) if type(e.get("id")) is int
+        for e in selected
     ] or [{"id": 0, "terminal": "api" if job.get("kind") in ("api", "stress") else "web", "entry": job.get("target", "")}]
     target = digest([job.get("projectId"), job.get("productId"), environments])
     return {"schema_version": 2, "project_id": project, "target_key": target,

@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from backend import case_activity, casefiles, casework, progress
+from backend import case_activity, casefiles, casework, progress, test_data
 from backend.store import Store, now
 
 
@@ -161,6 +161,38 @@ def test_progress_is_visible_before_finish_and_bound_to_lease(tmp_path):
         store, tid, lease, task["id"], {"C1": {"case_id": "C1", "status": "执行中"}}
     )
     assert casework.dossier(store, tid)["cases"][0]["outcome"] == done
+
+
+def test_live_observation_keeps_raw_result_until_data_register_exists(tmp_path):
+    project = "qa-1"
+    requirement = {
+        "key": "lead",
+        "mode": "select",
+        "condition": "存在有效线索",
+        "prepare": "在线索列表查询",
+        "locate": "按线索名称定位",
+        "check_fields": ["状态"],
+        "cleanup": "只读，无需清理",
+    }
+    job = {"projectId": 1, "productId": 2, "testEnvironments": [
+        {"id": 2, "terminal": "web", "entry": "https://crm.example.test/"},
+    ]}
+    scope = test_data.context(project, job, [{"用例编号": "C1", test_data.FIELD: [requirement]}])
+    test_data.write_json(tmp_path / test_data.CONTEXT, scope)
+    batch = tmp_path / "reports" / project / "smoke"
+    (batch / "evidence").mkdir(parents=True)
+    (batch / "evidence" / "C1.txt").write_text("实际页面结果")
+    manifest = {"project_id": project, "run_id": "smoke", "suite": "smoke",
+                "cases": [{"case_id": "C1", "executor": "codex-computer-use"}]}
+    test_data.write_json(batch / "execution_manifest.json", manifest)
+    test_data.write_json(batch / "execution_result.json", {
+        "project_id": project, "run_id": "smoke",
+        "cases": [{"case_id": "C1", "status": "未通过", "actual_result": "实际失败",
+                   "expected_result": "应成功", "evidence": ["evidence/C1.txt"]}],
+    })
+    assert case_activity.observe(tmp_path, project, "smoke")["C1"]["status"] == "未通过"
+    strict = casefiles.scoped_results(tmp_path, manifest)
+    assert strict["rows"][0]["status"] == "阻塞" and strict["data_adjusted"] is True
 
 
 def test_active_batch_hides_stale_blocked_outcomes_and_keeps_live_progress():

@@ -29,11 +29,11 @@ def test_find_or_create_requires_fallback_and_checks_created_ownership(tmp_path)
     assert not blocked and ready["C1"][0]["record_id"] == "fixture-course"
 
 
-def setup_batch(root, run, terminals, *, rows=None, plans=None):
+def setup_batch(root, run, terminals, *, rows=None, plans=None, auxiliary=()):
     project = "qa-1"
     job = {"projectId": 1, "productId": 2, "testEnvironments": [
         {"id": id, "terminal": terminal, "entry": f"https://{id}.example.test/"} for id, terminal in terminals
-    ]}
+    ], "auxiliaryEnvironmentIds": list(auxiliary)}
     scope = test_data.context(project, job, plans if plans is not None else [
         {"用例编号": "C1", test_data.FIELD: [requirement()]},
     ])
@@ -66,6 +66,22 @@ def bind(batch, manifest, scope, rows, targets):
     test_data.write_json(batch / test_data.REGISTER, test_data.register(manifest["project_id"], batch.name, scope, bindings))
     test_data.write_json(batch / "execution_result.json", {**manifest, "cases": rows})
     return bindings
+
+
+def test_auxiliary_environments_do_not_expand_data_binding_targets(tmp_path):
+    batch, manifest, scope, rows = setup_batch(
+        tmp_path,
+        "smoke",
+        [(2, "web"), (7, "web"), (8, "web"), (9, "web")],
+        auxiliary=[7, 8, 9],
+    )
+    assert scope["environments"] == [{"id": 2, "terminal": "web"}]
+    bindings = bind(batch, manifest, scope, rows, [("C1", 2, "fixture-course", "fixture-course")])
+    assert len(bindings) == 1
+    ready, blocked = test_data.readiness(batch, manifest, scope, ["C1"])
+    assert not blocked and ready["C1"][0]["environment_id"] == 2
+    result = casefiles.scoped_results(tmp_path, manifest)
+    assert result["rows"][0]["status"] == "已通过" and result["data_adjusted"] is False
 
 
 def test_target_and_run_bindings_isolate_reused_case_definitions(tmp_path):
