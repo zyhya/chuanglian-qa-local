@@ -103,16 +103,16 @@ def locations(store, db, tid, ref):
             archive = casefiles.ticket_file(store.directory, tid, row[0])
     if not folder and archive:
         folder = archive.parent
-    if not folder:
-        folder = selected_workspace_folder(store, db, tid, ref)
-    return folder, archive
+    roots = []
+    if folder or archive:
+        roots.append((folder, archive))
+    for extra in workspace_folders(store, db, tid, ref):
+        if all(existing != extra for existing, _ in roots):
+            roots.append((extra, None))
+    return roots
 
 
-def selected_workspace_folder(store, db, tid, ref):
-    """Resolve selected-batch evidence when no HTML report or ZIP was produced."""
-    match = re.fullmatch(r"b([1-9]\d{0,17})", ref or "")
-    if not match:
-        return None
+def workspace_root(store, db, tid, ref):
     row = db.execute(
         "SELECT directory FROM execution_workspaces WHERE ticket=? AND ref=?", (tid, ref)
     ).fetchone()
@@ -121,17 +121,61 @@ def selected_workspace_folder(store, db, tid, ref):
         return None
     runs = (store.directory / "runs").resolve()
     job_root = runs / directory
-    parent = job_root / "reports" / f"qa-{tid}"
-    folder = parent / f"qa-{tid}-selection-{match.group(1)}"
     try:
-        if job_root.is_symlink() or folder.is_symlink() or not folder.is_dir():
+        if job_root.is_symlink() or not job_root.is_dir() or job_root.resolve() != job_root:
             return None
-        resolved = folder.resolve()
-        if resolved.parent != parent.resolve() or not resolved.is_relative_to(runs):
+        if not job_root.is_relative_to(runs):
+            return None
+        return job_root
+    except (OSError, RuntimeError):
+        return None
+
+
+def safe_child_folder(parent, name):
+    try:
+        if parent.is_symlink() or not parent.is_dir():
+            return None
+        parent_resolved = parent.resolve()
+        candidate = parent / name
+        if candidate.is_symlink() or not candidate.is_dir():
+            return None
+        resolved = candidate.resolve()
+        if resolved.parent != parent_resolved:
             return None
         return resolved
     except (OSError, RuntimeError):
         return None
+
+
+def workspace_folders(store, db, tid, ref):
+    """Bounded evidence roots inside the one execution workspace for this ticket/ref."""
+    job_root = workspace_root(store, db, tid, ref)
+    if not job_root:
+        return []
+    folders = []
+    reports = safe_child_folder(job_root, "reports")
+    report_root = safe_child_folder(reports, f"qa-{tid}") if reports else None
+    match = re.fullmatch(r"b([1-9]\d{0,17})", ref or "")
+    if report_root and match:
+        selected = safe_child_folder(report_root, f"qa-{tid}-selection-{match.group(1)}")
+        if selected:
+            folders.append(selected)
+    elif report_root:
+        try:
+            children = [path for path in report_root.iterdir() if not path.is_symlink() and path.is_dir()]
+            for child in sorted(children, key=lambda path: path.name, reverse=True):
+                if safe_child_folder(report_root, child.name):
+                    resolved = child.resolve()
+                    if resolved not in folders:
+                        folders.append(resolved)
+        except (OSError, RuntimeError):
+            pass
+    projects = safe_child_folder(job_root, "projects")
+    project = safe_child_folder(projects, f"qa-{tid}") if projects else None
+    artifacts = safe_child_folder(project, "artifacts") if project else None
+    if artifacts and artifacts not in folders:
+        folders.append(artifacts)
+    return folders
 
 
 def load(store, tid, iid, key):
@@ -143,12 +187,16 @@ def load(store, tid, iid, key):
         ).fetchone()
         if stored:
             return entry, bytes(stored["data"]), stored["media_type"]
-        location = locations(store, db, tid, entry["ref"])
-    with batch_reader(*location) as read:
-        data = read(entry["path"], MAX_BYTES)
-    if not data or len(data) > MAX_BYTES:
-        raise KeyError(key)
-    mime = TYPES[Path(entry["name"]).suffix.lower()]
-    if entry["image"] and not (mime := image_mime(data)):
-        raise KeyError(key)
-    return entry, data, mime
+        roots = locations(store, db, tid, entry["ref"])
+    for folder, archive in roots:
+        with batch_reader(folder, archive) as read:
+            data = read(entry["path"], MAX_BYTES)
+        if data is None:
+            continue
+        if not data or len(data) > MAX_BYTES:
+            raise KeyError(key)
+        mime = TYPES[Path(entry["name"]).suffix.lower()]
+        if entry["image"] and not (mime := image_mime(data)):
+            raise KeyError(key)
+        return entry, data, mime
+    raise KeyError(key)

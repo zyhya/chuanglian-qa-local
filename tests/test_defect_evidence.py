@@ -230,3 +230,45 @@ async def test_selected_batch_evidence_without_report_archive(platform):
     response = await client.get(root + "/" + images[0]["key"])
     assert response.status_code == 200
     assert response.content == PNG and response.headers["content-type"] == "image/png"
+
+
+@pytest.mark.anyio
+async def test_legacy_evidence_falls_back_within_ticket_workspace(platform):
+    client, store = platform
+    await authenticated(client)
+    tid, _, _ = setup_ticket(store)
+    run = f"qa-{tid}-deadbeef"
+    root = store.directory / "runs" / run
+    old_report = root / "reports" / f"qa-{tid}" / f"qa-{tid}-older-report" / "evidence"
+    artifacts = root / "projects" / f"qa-{tid}" / "artifacts" / "evidence"
+    old_report.mkdir(parents=True)
+    artifacts.mkdir(parents=True)
+    (old_report / "older.png").write_bytes(PNG)
+    (artifacts / "annotated.png").write_bytes(PNG)
+    with quality.transaction(store, True) as db:
+        db.execute("INSERT INTO execution_workspaces(ticket,ref,directory) VALUES(?,?,?)", (tid, "t1", run))
+        casework.persist(
+            db,
+            tid,
+            0,
+            {
+                "defects": [
+                    {
+                        "缺陷编号": "BUG-LEGACY-001",
+                        "严重程度": "严重",
+                        "标题": "历史证据回退路径",
+                        "用例编号": "C1",
+                        "证据": ["evidence/older.png", "evidence/annotated.png"],
+                    }
+                ]
+            },
+        )
+        iid = db.execute(
+            "SELECT id FROM qa_issues WHERE ticket=? AND number=?", (tid, "BUG-LEGACY-001")
+        ).fetchone()[0]
+    base = f"/api/tickets/{tid}/issues/{iid}/evidence"
+    entries = {entry["path"]: entry for entry in (await client.get(base)).json()}
+    for path in ("evidence/older.png", "evidence/annotated.png"):
+        response = await client.get(base + "/" + entries[path]["key"])
+        assert response.status_code == 200, path
+        assert response.content == PNG and response.headers["content-type"] == "image/png"
