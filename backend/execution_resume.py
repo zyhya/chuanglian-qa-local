@@ -302,7 +302,14 @@ def enqueue(db, directory, tid, request_key, target, stamp, *, mode="continue", 
                 raise ValueError("请在缺陷列表中按当前状态处理并发起复测")
             defects.transition(db, retest, actor, "resume", "retest", f"继续复测 #{latest}")
         text = ("用例设计" if batch["mode"] == "design" else "选定用例") + f" #{batch['id']} · 继续本批次"
-        db.execute("UPDATE case_runs SET status='queued',lease=NULL,heartbeat=NULL,updated=?,note=? WHERE id=?", (stamp, text, batch["id"]))
+        retained = [
+            row for row in json.loads(batch["outcomes"] or "[]")
+            if isinstance(row, dict) and row.get("status") in ("已通过", "未通过")
+        ]
+        db.execute(
+            "UPDATE case_runs SET status='queued',lease=NULL,heartbeat=NULL,updated=?,note=?,outcomes=? WHERE id=?",
+            (stamp, text, json.dumps(retained, ensure_ascii=False, separators=(",", ":")), batch["id"]),
+        )
     else:
         db.execute("""UPDATE tickets SET status='queued',updated=?,lease=NULL,heartbeat=NULL,
                     dispatchReady=? WHERE id=?""", (stamp, stamp, tid))

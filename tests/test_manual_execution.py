@@ -208,6 +208,10 @@ if not task:
     choice = store.execution_options(tid)
     assert choice["target"].startswith((f"b{batch}" if selected else "t1") + "@")
     store.retry(tid, str(uuid4()), "continue", choice["target"])
+    if selected:
+        with store.connect() as db:
+            queued = json.loads(db.execute("SELECT outcomes FROM case_runs WHERE id=?", (batch,)).fetchone()[0])
+        assert all(row["status"] in ("已通过", "未通过") for row in queued)
     await runner.execute(*store.claim())
     history = casework.dossier(store, tid)
     if selected:

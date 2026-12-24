@@ -16,7 +16,7 @@ PROVISIONAL = {WAITING, STARTED, EVIDENCE}
 
 def completed(rows):
     return {
-        r["case_id"]: r
+        r["case_id"]: {key: value for key, value in r.items() if key != "live"}
         for r in rows
         if (
             r["status"] in ("已通过", "未通过")
@@ -175,7 +175,7 @@ def sync(store, ticket_id, lease, batch, observed, *, from_manifest=False):
                     or old["status"] == STARTED
                 ):
                     continue
-            saved[code] = row
+            saved[code] = row | {"live": True}
         value = json.dumps(
             list(saved.values()), ensure_ascii=False, separators=(",", ":")
         )

@@ -4,7 +4,7 @@ import { ArrowUpDown, ChevronRight, Download, Filter, Play, Search, ShieldCheck 
 import Modal from "./Modal.vue";
 import ManualDefectModal from "./ManualDefectModal.vue";
 import BlockReason from "./BlockReason.vue";
-import { explainBlockReason } from "./blockReasons";
+import { explainBlockReason, type BlockExplanation } from "./blockReasons";
 import ExecutionHistory from "./ExecutionHistory.vue";
 import { caseSearchText, isSmoke, priorityClass, priorityLabel, sortByPriority, type PriorityOrder } from "./caseMeta";
 import { reportFileUrl, type BatchReport } from "./executionReports";
@@ -150,6 +150,12 @@ const liveRows = computed(() => {
           : (run.status === "queued" ? "排队中" : "等待单条回传"),
       });
     for (const o of run.outcomes) rows.set(o.case_id, o);
+  }
+  if (active(props.ticket.status) && !activeRuns.value.length) {
+    const waiting = props.ticket.status === "queued" ? "排队中" : "等待单条回传";
+    for (const c of book.value?.cases ?? []) {
+      if (!rows.has(c.id)) rows.set(c.id, { case_id: c.id, status: waiting });
+    }
   }
   return rows;
 });
@@ -389,6 +395,12 @@ function dataPlanText(value: unknown) {
     ...(item.share_read_only ? ["同批次只读共享"] : []),
     `准备 ${item.prepare}`, ...(item.mode === "select_or_create" ? [`备用创建 ${item.fallback_create}`] : []),
     `定位 ${item.locate}`, `核对 ${item.check_fields.join("、")}`, `清理 ${item.cleanup}`].join(" · ")).join("\n");
+}
+function blockReasonTitle(block: BlockExplanation) {
+  return [
+    "阻塞原因：" + block.summary.trim(),
+    block.next.trim() ? "怎么继续：" + block.next.trim() : "",
+  ].filter(Boolean).join("\n");
 }
 function batchName(n: number, number?: number) {
   return n > 0 ? "第 " + (number ?? batchNumbers.value.get(n) ?? n) + " 批"
@@ -657,8 +669,9 @@ onBeforeUnmount(() => {
                 <button class="case-title-button" :aria-label="'查看用例 ' + c.id + ' · ' + c.definition['用例标题']"
                   @click="detailId = c.id">{{ c.definition["用例标题"] }}<ChevronRight :size="14" aria-hidden="true" /></button>
                 <code>{{ c.id }}</code>
-                <div v-if="block" class="case-block-reason">
-                  <strong>阻塞原因</strong><BlockReason :explanation="block" />
+                <div v-if="block" class="case-block-reason" :title="blockReasonTitle(block)">
+                  <strong>阻塞原因</strong>
+                  <p class="case-block-preview">{{ block.summary }}<template v-if="block.next"> <strong>怎么继续</strong> {{ block.next }}</template></p>
                 </div>
               </td>
               <td class="case-scope-cell">

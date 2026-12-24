@@ -85,6 +85,21 @@ def batch_number(db, ticket_id, batch_id):
 
 
 def batch_summary(row, number=None):
+    outcomes = json.loads(row["outcomes"])
+    if row["mode"] == "execute" and row["status"] in ("queued", "running"):
+        # A resumed run keeps final pass/fail evidence, but prior blockers and
+        # other provisional rows belong to the interrupted attempt. Show only
+        # retained final results and progress explicitly written by this run.
+        outcomes = [
+            item for item in outcomes
+            if isinstance(item, dict) and (
+                item.get("status") in ("已通过", "未通过") or item.get("live") is True
+            )
+        ]
+    outcomes = [
+        {key: value for key, value in item.items() if key != "live"}
+        for item in outcomes if isinstance(item, dict)
+    ]
     result = {
         "id": row["id"],
         "mode": row["mode"],
@@ -94,7 +109,7 @@ def batch_summary(row, number=None):
         "created": row["created"],
         "updated": row["updated"],
         "note": row["note"],
-        "outcomes": json.loads(row["outcomes"]),
+        "outcomes": outcomes,
     }
     if number is not None:
         result["number"] = number

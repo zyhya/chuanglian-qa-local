@@ -140,6 +140,19 @@
   line-height: 1.5;
 }
 .case-block-reason > strong { color: #835217; font-weight: 600; }
+.case-block-reason .case-block-preview {
+  min-width: 0;
+  margin: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  max-height: 4.5em;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.case-block-preview strong { color: var(--secondary); font-weight: 600; }
 .case-kind, .case-manual { color: var(--secondary); font-size: 12px; }
 .case-kind.smoke { color: #554099; font-weight: 600; }
 .case-manual { display: block; }

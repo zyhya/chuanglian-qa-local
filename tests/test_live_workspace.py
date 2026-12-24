@@ -161,6 +161,27 @@ def test_progress_is_visible_before_finish_and_bound_to_lease(tmp_path):
     assert casework.dossier(store, tid)["cases"][0]["outcome"] == done
 
 
+def test_active_batch_hides_stale_blocked_outcomes_and_keeps_live_progress():
+    row = {
+        "id": 192, "request_key": "continue", "mode": "execute", "status": "running",
+        "selection": json.dumps(["A", "B", "C", "D"]), "definitions": "[]",
+        "created": 1, "updated": 2, "note": "执行中",
+        "outcomes": json.dumps([
+            {"case_id": "A", "status": "已通过", "actual_result": "保留通过结果"},
+            {"case_id": "B", "status": "阻塞", "reason": "上次执行器已停止"},
+            {"case_id": "C", "status": "执行中", "live": True},
+            {"case_id": "D", "status": "阻塞", "reason": "上次阻塞", "live": True},
+        ], ensure_ascii=False),
+    }
+    active = casework.batch_summary(row, 12)
+    assert [(item["case_id"], item["status"]) for item in active["outcomes"]] == [
+        ("A", "已通过"), ("C", "执行中"), ("D", "阻塞"),
+    ]
+    assert all("live" not in item for item in active["outcomes"])
+    finished = casework.batch_summary(row | {"status": "blocked"}, 12)
+    assert [item["status"] for item in finished["outcomes"]] == ["已通过", "阻塞", "执行中", "阻塞"]
+
+
 def test_primary_manifest_and_verified_result_survive_worker_interruption(tmp_path):
     store = Store(tmp_path)
     project = store.save_entry(
