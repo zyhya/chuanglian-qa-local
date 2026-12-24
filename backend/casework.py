@@ -90,16 +90,27 @@ def batch_summary(row, number=None):
         # A resumed run keeps final pass/fail evidence, but prior blockers and
         # other provisional rows belong to the interrupted attempt. Show only
         # retained final results and progress explicitly written by this run.
-        outcomes = [
-            item for item in outcomes
-            if isinstance(item, dict) and (
+        current = {
+            item["case_id"]: {key: value for key, value in item.items() if key != "live"}
+            for item in outcomes
+            if isinstance(item, dict) and isinstance(item.get("case_id"), str) and (
                 item.get("status") in ("已通过", "未通过") or item.get("live") is True
             )
+        }
+        outcomes = [
+            current.get(code, {"case_id": code, "status": "等待单条回传"})
+            for code in json.loads(row["selection"])
+            if isinstance(code, str)
         ]
-    outcomes = [
-        {key: value for key, value in item.items() if key != "live"}
-        for item in outcomes if isinstance(item, dict)
-    ]
+    else:
+        outcomes = [
+            item for item in outcomes
+            if isinstance(item, dict)
+        ]
+        outcomes = [
+            {key: value for key, value in item.items() if key != "live"}
+            for item in outcomes
+        ]
     result = {
         "id": row["id"],
         "mode": row["mode"],

@@ -140,7 +140,12 @@ def list_snapshots(db, ticket_ids, *, runs=None, include_internal_notes=True):
                json_array_length(r.selection) selected, a.planned_count planned,
                (SELECT json_group_object(state,n) FROM (
                     SELECT item.value->>'$.status' state,count(*) n
-                    FROM json_each(coalesce(r.outcomes,a.outcomes,'[]')) item
+                    FROM json_each(CASE
+                        WHEN r.status IN ('queued','running') AND r.mode='execute' THEN coalesce(r.outcomes,'[]')
+                        ELSE coalesce(r.outcomes,a.outcomes,'[]') END) item
+                    WHERE NOT (r.status IN ('queued','running') AND r.mode='execute')
+                       OR item.value->>'$.status' IN ('已通过','未通过')
+                       OR coalesce(json_extract(item.value,'$.live'),0)=1
                     GROUP BY item.value->>'$.status'
                )) outcomes,
                CASE WHEN j.batch=0 THEN t.result->'$.counts' END final_counts,
@@ -252,13 +257,27 @@ def describe_snapshot(row, *, runs=None, include_internal_notes=True):
                  or stage in ("执行冒烟测试", "执行冒烟与回归测试", "测试执行", "冒烟测试", "完整回归测试"))
     summary = ""
     metric = None
+    waiting_execution = False
     if execution:
         passed = counts.get("passed", outcomes.get("已通过", 0))
         failed = counts.get("failed", outcomes.get("未通过", 0))
         blocked = counts.get("blocked", outcomes.get("阻塞", 0))
         total = row["selected"] or row["planned"] or counts.get("total")
-        metric = counted_progress(total, passed, failed)
-        if metric or passed or failed or blocked:
+        if live and not passed and not failed:
+            waiting_execution = True
+            reported = sum(outcomes.get(key, 0) for key in (
+                "执行中", "等待单条回传", "已采集证据，待回传", "阻塞",
+            ))
+            if reported and total:
+                summary = f"执行中 · 已回传进度 {reported}/{total} 条"
+            elif total:
+                summary = f"执行中 · 等待 {total} 条用例回传"
+            else:
+                summary = "执行中 · 等待用例结果回传"
+            parts.append(summary)
+        else:
+            metric = counted_progress(total, passed, failed)
+        if not waiting_execution and (metric or passed or failed or blocked):
             completed = str(passed + failed)
             if metric:
                 completed += "/" + str(metric["total"])
@@ -267,7 +286,7 @@ def describe_snapshot(row, *, runs=None, include_internal_notes=True):
         if live and outcomes.get("执行中"):
             parts.append(f"正在执行 {outcomes['执行中']} 条")
     stage_metric = step.get("metric") if step else None
-    if stage_metric and metric is None:
+    if stage_metric and metric is None and not waiting_execution:
         metric = stage_metric
         summary = f"已完成 {metric['completed']}/{metric['total']} {metric['unit']}"
         parts.append("本步" + summary)

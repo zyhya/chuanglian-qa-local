@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from backend import case_activity, casefiles, casework
+from backend import case_activity, casefiles, casework, progress
 from backend.store import Store, now
 
 
@@ -123,7 +123,9 @@ def test_progress_is_visible_before_finish_and_bound_to_lease(tmp_path):
         case_activity.sync(store, tid, token, task["id"], live)
         return casework.dossier(store, tid)["activity"]["runs"][0]["outcomes"]
 
-    assert sync("old-lease") == []
+    assert sync("old-lease") == [
+        {"case_id": code, "status": "等待单条回传"} for code in ("C1", "C2", "C3")
+    ]
     assert [r["status"] for r in sync()] == [
         case_activity.EVIDENCE,
         "执行中",
@@ -175,11 +177,38 @@ def test_active_batch_hides_stale_blocked_outcomes_and_keeps_live_progress():
     }
     active = casework.batch_summary(row, 12)
     assert [(item["case_id"], item["status"]) for item in active["outcomes"]] == [
-        ("A", "已通过"), ("C", "执行中"), ("D", "阻塞"),
+        ("A", "已通过"), ("B", "等待单条回传"), ("C", "执行中"), ("D", "阻塞"),
     ]
     assert all("live" not in item for item in active["outcomes"])
     finished = casework.batch_summary(row | {"status": "blocked"}, 12)
     assert [item["status"] for item in finished["outcomes"]] == ["已通过", "阻塞", "执行中", "阻塞"]
+
+
+def test_active_batch_list_progress_does_not_count_previous_blockers(tmp_path):
+    store = Store(tmp_path)
+    project = store.save_entry("projects", {"name": "进度", "enabled": True, "description": ""})
+    tid = ticket(store, project, "续跑进度")["id"]
+    codes = ["A", "B", "C"]
+    stale = [{"case_id": code, "status": "阻塞", "reason": "执行器已停止"} for code in codes]
+    with closing(store.connect()) as db:
+        db.execute(
+            """INSERT INTO case_runs(ticket_id,request_key,mode,selection,definitions,status,created,updated,outcomes)
+               VALUES(?,?,?,?,?,?,?,?,?)""",
+            (tid, "continue", "execute", json.dumps(codes), "[]", "running", now(), now(), json.dumps(stale)),
+        )
+        snapshot = progress.list_snapshots(db, [tid])[tid]
+        assert snapshot["summary"] == "执行中 · 等待 3 条用例回传"
+        assert "metric" not in snapshot
+        live = stale + [{"case_id": "A", "status": "执行中", "live": True}]
+        db.execute("UPDATE case_runs SET outcomes=? WHERE ticket_id=?", (json.dumps(live), tid))
+        snapshot = progress.list_snapshots(db, [tid])[tid]
+        assert snapshot["summary"] == "执行中 · 已回传进度 1/3 条"
+        assert "metric" not in snapshot
+        complete = stale + [{"case_id": "A", "status": "已通过", "live": True}]
+        db.execute("UPDATE case_runs SET outcomes=? WHERE ticket_id=?", (json.dumps(complete), tid))
+        snapshot = progress.list_snapshots(db, [tid])[tid]
+        assert snapshot["summary"] == "已执行 1/3 条"
+        assert snapshot["metric"] == {"completed": 1, "total": 3, "unit": "条"}
 
 
 def test_primary_manifest_and_verified_result_survive_worker_interruption(tmp_path):
