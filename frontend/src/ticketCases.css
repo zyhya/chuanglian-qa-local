@@ -98,6 +98,10 @@
 .case-check-cell label { display: inline-flex; align-items: center; gap: 8px; }
 .case-check-cell label span { display: none; }
 .ticket-case-table .case-scope-cell { width: clamp(82px, 14cqi, 176px); }
+.ticket-case-table .case-feature-cell { width: clamp(120px, 17cqi, 200px); }
+.case-feature-content { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 4px 6px; color: var(--secondary); font-size: 13px; line-height: 1.45; }
+.case-feature-id { flex: none; padding: 1px 5px; border-radius: 4px; background: #eef1f6; color: var(--ink); font: 600 11px/1.45 var(--mono, ui-monospace), monospace; }
+.case-feature-name { min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
 .ticket-case-table .case-status-cell { width: 160px; text-align: left; }
 .ticket-case-table:where(:not(.review-table)) .case-status-cell { width: clamp(140px, 18cqi, 224px); }
 .ticket-case-table .case-action-cell { width: calc(11rem + var(--case-gutter)); padding-right: var(--case-gutter); text-align: left; }
@@ -304,6 +308,7 @@
   .ticket-case-table tbody .case-check-cell { grid-area: check; align-self: start; padding-top: 3px; }
   .case-name-cell { grid-area: name; }
   .case-scope-cell { grid-area: scope; }
+  .case-feature-cell { grid-area: feature; }
   .case-status-cell { grid-area: status; }
   .case-action-cell { grid-area: action; }
   .case-action-cell button { min-height: 28px; }
@@ -313,7 +318,7 @@
   .ticket-case-table tbody .case-priority-cell { grid-area: priority; width: auto; }
   .ticket-case-table tbody tr {
     grid-template-columns: 16px auto minmax(0, 1fr) auto;
-    grid-template-areas: "check name name name" ". priority scope status" ". action action action";
+    grid-template-areas: "check name name name" ". priority scope status" ". feature feature feature" ". action action action";
   }
   .ticket-case-table.review-table tbody tr {
     grid-template-columns: 16px auto minmax(0, 1fr) auto;
@@ -321,7 +326,7 @@
   }
   .ticket-case-table.read-only-case-table tbody tr {
     grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas: "name name name" "priority scope status";
+    grid-template-areas: "name name name" "priority scope status" "feature feature feature";
   }
 }
 @container (max-width: 420px) {
@@ -342,6 +347,10 @@
 @container (max-width: 360px) {
   .ticket-case-table tbody tr {
     grid-template-columns: 16px auto minmax(0, 1fr);
-    grid-template-areas: "check name name" ". scope status" ". action action";
+    grid-template-areas: "check name name" ". priority status" ". scope scope" ". feature feature" ". action action";
+  }
+  .ticket-case-table.read-only-case-table tbody tr {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "name name" "priority status" "scope scope" "feature feature";
   }
 }

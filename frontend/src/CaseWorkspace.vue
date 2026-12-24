@@ -102,6 +102,33 @@ const featureCaseIdsByNode = computed(() => {
     node.caseIds.filter((code) => available.has(code)),
   ]));
 });
+const caseFeatures = computed(() => {
+  const byCase = new Map<string, { id: string; name: string }[]>();
+  for (const node of featureNodes.value) {
+    for (const code of featureCaseIdsByNode.value.get(node.featureId) ?? []) {
+      const items = byCase.get(code) ?? [];
+      if (!items.some((item) => item.id === node.featureId)) {
+        items.push({ id: node.featureId, name: node.featurePoint });
+      }
+      byCase.set(code, items);
+    }
+  }
+  return byCase;
+});
+function caseFeaturesFor(c: Case) {
+  return caseFeatures.value.get(c.id) ?? [];
+}
+function caseModule(c: Case) {
+  return String(c.definition["测试模块"] ?? "").trim();
+}
+function caseFeatureTitle(c: Case) {
+  const features = caseFeaturesFor(c);
+  const module = caseModule(c);
+  return [
+    module,
+    features.length ? "功能点：" + features.map((item) => item.id + " " + item.name).join("、") : "",
+  ].filter(Boolean).join("\n");
+}
 const featureFilterActive = computed(() => selectedFeatureIds.value.length > 0);
 const selectedFeatureCaseIds = computed(() => new Set(
   selectedFeatureIds.value.flatMap((id) => featureCaseIdsByNode.value.get(id) ?? []),
@@ -619,6 +646,7 @@ onBeforeUnmount(() => {
                   <span>全选当前筛选范围（含其他页）</span></label>
               </th>
               <th scope="col">用例名称 / 编号</th><th scope="col" class="case-scope-cell">用例范围</th>
+              <th scope="col" class="case-feature-cell">功能 / 模块</th>
               <th scope="col">优先级</th>
               <th scope="col" class="case-status-cell">执行状态</th><th v-if="showActionColumn" scope="col" class="case-action-cell">操作</th>
             </tr></thead>
@@ -637,6 +665,10 @@ onBeforeUnmount(() => {
                 <span class="case-kind" :class="{ smoke: c.smoke }">{{ c.smoke ? "冒烟" : "非冒烟" }}</span>
                 <small v-if="c.manual" class="case-manual">需手动</small>
               </td>
+              <td class="case-feature-cell"><div class="case-feature-content" :title="caseFeatureTitle(c)">
+                <span v-for="feature in caseFeaturesFor(c)" :key="feature.id" class="case-feature-id">{{ feature.id }}</span>
+                <span class="case-feature-name">{{ caseModule(c) || caseFeaturesFor(c).map((feature) => feature.name).join("、") || "未标注" }}</span>
+              </div></td>
               <td class="case-priority-cell"><span class="priority-badge" :class="priorityClass(c.definition)">{{ priorityLabel(c.definition) }}</span></td>
               <td class="case-status-cell"><div class="case-badges">
                 <span class="case-chip" :class="statusTone[statusOf(c)]">{{ statusOf(c) }}</span>
