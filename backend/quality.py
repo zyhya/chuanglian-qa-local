@@ -377,7 +377,43 @@ def coverage(db, tid):
     return (json.loads(row[0]), row[1]) if row else ([], "")
 
 
-def coverage_point(rule, point):
+def coverage_summary(units):
+    methods = {}
+    for unit in units:
+        if not isinstance(unit, dict):
+            continue
+        for point in unit.get("points", []):
+            if not isinstance(point, dict):
+                continue
+            for method in point.get("methods", []):
+                if not isinstance(method, dict):
+                    continue
+                key = (
+                    method.get("itemId"), method.get("ruleId"), method.get("method"),
+                    method.get("condition"), method.get("expected"),
+                )
+                value = methods.setdefault(key, dict(method) | {"caseIds": set()})
+                value["caseIds"].update(method.get("caseIds", []))
+    methods = [dict(method, caseIds=sorted(method["caseIds"])) for method in methods.values()]
+    missing = [
+        {
+            "ruleId": method.get("ruleId", ""), "method": method.get("method", ""),
+            "itemId": method.get("itemId", ""), "condition": method.get("condition", ""),
+            "expected": method.get("expected", ""),
+        }
+        for method in methods if not method.get("caseIds")
+    ]
+    return {
+        "units": len([unit for unit in units if isinstance(unit, dict)]),
+        "rules": len({method.get("ruleId", "") for method in methods if method.get("ruleId")}),
+        "methods": len({method.get("method", "") for method in methods if method.get("method")}),
+        "conditions": len(methods),
+        "coveredConditions": sum(bool(method.get("caseIds")) for method in methods),
+        "missingConditions": missing,
+    }
+
+
+def coverage_point(rule, point, analysis_index=None):
     links = list(point.get("assertions", []))
     dimensions = []
     labels = {"normal": "正常", "boundary": "边界", "invalid": "异常", "state": "状态",
@@ -387,13 +423,42 @@ def coverage_point(rule, point):
             links.extend(variant["assertions"])
             dimensions.append({"axis": labels.get(axis, axis), "value": str(variant["value"]),
                                "caseIds": list(dict.fromkeys(a["case_id"] for a in variant["assertions"]))})
+    grouped = {}
+    for item in point.get("method_coverage", []):
+        if not isinstance(item, dict):
+            continue
+        key = (item.get("rule_id"), item.get("method"), item.get("item_id"))
+        grouped.setdefault(key, set()).add(item.get("case_id"))
+    methods = []
+    for (rule_id, method, item_id), case_ids in grouped.items():
+        detail = (analysis_index or {}).get(item_id, {})
+        methods.append({
+            "ruleId": rule_id, "method": method, "itemId": item_id,
+            "condition": detail.get("condition", ""), "expected": detail.get("expected", ""),
+            "caseIds": sorted(code for code in case_ids if code),
+        })
     return {"rule": rule, "caseIds": list(dict.fromkeys(a["case_id"] for a in links)),
-            "dimensions": dimensions}
+            "analysisRuleIds": list(point.get("analysis_rule_ids", [])),
+            "methods": methods, "dimensions": dimensions}
 
 
-def capture_coverage(db, tid, contract, audit):
+def capture_coverage(db, tid, contract, audit, analysis=None):
     if not isinstance(audit, dict):
         audit = {}
+    analysis_index = {}
+    if isinstance(analysis, dict):
+        for rule in analysis.get("rules", []):
+            if not isinstance(rule, dict):
+                continue
+            for method in rule.get("methods", []):
+                if not isinstance(method, dict):
+                    continue
+                for item in method.get("items", []):
+                    if isinstance(item, dict) and isinstance(item.get("id"), str):
+                        analysis_index[item["id"]] = {
+                            "condition": item.get("condition", ""),
+                            "expected": item.get("expected", ""),
+                        }
     units = {
         u["id"]: u
         for u in audit.get("units", [])
@@ -403,7 +468,7 @@ def capture_coverage(db, tid, contract, audit):
     sources = [] if contract.get("design_scope") == "smoke" else contract.get("units", [])
     for source in sources:
         unit = units.get(source["id"], {})
-        points = [coverage_point(p.get("rule", ""), p) for p in unit.get("points", [])]
+        points = [coverage_point(p.get("rule", ""), p, analysis_index) for p in unit.get("points", [])]
         result.append(
             {
                 "id": source["id"],
@@ -417,7 +482,7 @@ def capture_coverage(db, tid, contract, audit):
     originals = audit.get("original_review", {}).get("files", []) if contract.get("original_review") else []
     for source in originals:
         points = [
-            coverage_point(f"{rule['locator']} {rule['excerpt']}", rule)
+            coverage_point(f"{rule['locator']} {rule['excerpt']}", rule, analysis_index)
             for rule in source["rules"] if rule["status"] == "covered"
         ]
         if points:
@@ -1092,8 +1157,9 @@ def merge_suite_design(root, project, pins, contract, rows):
 
     base = root / "projects" / project
     audit_path = base / "artifacts/coverage_audit.json"
+    analysis = casefiles.read_doc(root, base / "artifacts/requirement_analysis.json")
     audit = casefiles.read_doc(root, audit_path)
-    coverage_audit.validate(contract, audit, rows, root)
+    coverage_audit.validate(contract, audit, rows, root, analysis)
     if any(
         r["用例编号"] in pinned.values() and pinned.get(signature(r)) != r["用例编号"]
         for r in rows
@@ -1128,7 +1194,7 @@ def merge_suite_design(root, project, pins, contract, rows):
         return remap(doc) | {"cases_sha256": coverage_audit.design_digest(rows)}
 
     audit = updated(audit)
-    coverage_audit.validate(contract, audit, rows, root)
+    coverage_audit.validate(contract, audit, rows, root, analysis)
     documents = {
         audit_path: audit,
         base / "cases/test_cases.json": {"project_id": project, "cases": rows},

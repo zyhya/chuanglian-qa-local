@@ -14,7 +14,7 @@ from test_casework import fields
 
 def repair_driver(tmp_path: Path, *, pass_after_repair: bool, final_pass: bool = True, initial_gap: bool = True,
                   initial_gap_count: int = 1, omit_first_independent: bool = False,
-                  delay_independent: float = 0.0):
+                  delay_independent: float = 0.0, initial_missing_method: bool = False):
     calls = tmp_path / "review-calls.txt"
     repair_prompt = tmp_path / "repair-prompt.txt"
     script = tmp_path / "review-driver"
@@ -48,6 +48,7 @@ if "增量独立复核 projects/" in prompt:
     log("independent-incremental")
     spec = read_json(folder / "independent_review-delta-input.json")
     contract = read_json(folder / "coverage_contract.json")
+    analysis = read_json(folder / "requirement_analysis.json")
     audit = read_json(folder / "coverage_audit.json")
     cases = read_json(root / "projects" / project / "cases/test_cases.json")["cases"]
     checks = []
@@ -60,7 +61,10 @@ if "增量独立复核 projects/" in prompt:
                        "reason": "缺少优惠与赠课只读保留场景" if gap else "已核对新增用例与原文断言"})
     verdict = {"mode": "incremental", "base_cases_sha256": spec["base_cases_sha256"],
                "contract_sha256": audit["contract_sha256"], "cases_sha256": audit["cases_sha256"],
-               "checks": checks}
+               "checks": checks,
+               "method_reviews": [{"rule_id": rule["id"], "method": method["name"], "status": "confirmed",
+                                    "reason": "增量范围方法已独立确认"}
+                                   for rule in spec.get("analysis_rules", []) for method in rule.get("methods", [])]}
     (folder / "independent_review-delta.json").write_text(json.dumps(verdict, ensure_ascii=False))
     sys.exit(0)
 
@@ -74,6 +78,7 @@ if "独立复核 projects/" in prompt:
         if sum(line == "independent" for line in calls.read_text().splitlines()) == 1:
             sys.exit(0)
     contract = read_json(folder / "coverage_contract.json")
+    analysis = read_json(folder / "requirement_analysis.json")
     audit = read_json(folder / "coverage_audit.json")
     cases = read_json(root / "projects" / project / "cases/test_cases.json")["cases"]
     checks = []
@@ -82,8 +87,12 @@ if "独立复核 projects/" in prompt:
         checks.append({"id": unit["id"], "status": "gap" if gap else "covered",
                        "case_ids": [] if gap else [row["用例编号"] for row in cases],
                        "reason": (f"缺口{index + 1}：" + "核验明细" * 80) if gap else "已核对原文与断言"})
+    method_reviews = [{"rule_id": rule["id"], "method": method["name"], "status": "confirmed",
+                       "reason": "已按原文独立确认该方法及条件"}
+                      for rule in analysis.get("rules", []) for method in rule.get("methods", [])]
     verdict = {"mode": "full", "contract_sha256": audit["contract_sha256"],
-               "cases_sha256": audit["cases_sha256"], "checks": checks}
+               "cases_sha256": audit["cases_sha256"], "checks": checks,
+               "method_reviews": method_reviews}
     (folder / "independent_review.json").write_text(json.dumps(verdict, ensure_ascii=False))
     sys.exit(0)
 
@@ -106,6 +115,12 @@ log("design")
 sys.path[:0] = TEST_PATHS
 from coverage_fixture import write
 write(root, project, None)
+if MISSING_METHOD:
+    audit = read_json(folder / "coverage_audit.json")
+    for unit in audit.get("units", []):
+        for point in unit.get("points", []):
+            point["method_coverage"] = []
+    (folder / "coverage_audit.json").write_text(json.dumps(audit, ensure_ascii=False))
 status = {name: "pending" for name in ("requirement_review", "requirement_qa", "function_tree", "coverage_matrix", "test_design", "case_review", "automation_mapping", "data_preparation", "execution", "report")}
 status.update({name: "done" for name in ("requirement_review", "requirement_qa", "function_tree", "coverage_matrix", "test_design", "case_review")})
 (folder.parent / "workflow_state.json").write_text(json.dumps({"project_id": project, "status": status, "stage_progress": {}}))
@@ -117,6 +132,7 @@ status.update({name: "done" for name in ("requirement_review", "requirement_qa",
             .replace("INITIAL_GAP", repr(initial_gap))
             .replace("OMIT_FIRST_INDEPENDENT", repr(omit_first_independent))
             .replace("DELAY_INDEPENDENT", repr(delay_independent))
+            .replace("MISSING_METHOD", repr(initial_missing_method))
             .replace("REPAIR_PROMPT", repr(str(repair_prompt))))
     script.chmod(0o700)
     return script, calls
@@ -199,6 +215,30 @@ async def test_manual_design_batch_also_repairs_once(tmp_path, monkeypatch, pass
         assert casework.dossier(store, tid)["cases"] == []
         with store.connect() as db:
             assert db.execute("SELECT count(*) FROM qa_design_drafts WHERE ticket=?", (tid,)).fetchone()[0] == 2
+
+
+@pytest.mark.anyio
+async def test_auto_repair_closes_missing_method_mapping(tmp_path, monkeypatch):
+    monkeypatch.delenv("CHUANGLIAN_INDEPENDENT_REVIEW", raising=False)
+    store = Store(tmp_path / "data")
+    tid = ticket(store)
+    runner = Runner(store)
+    runner.binary, calls = repair_driver(
+        tmp_path, pass_after_repair=True, initial_gap=False, initial_missing_method=True,
+    )
+    job, lease = store.claim()
+    await runner.execute(job, lease)
+    assert calls.read_text().splitlines() == ["design", "repair", "independent-final"]
+    current = store.all()[0]
+    assert current["status"] == "blocked"
+    assert current["result"]["reviewPreflight"]["state"] == "awaiting_start"
+    run = next((store.directory / "runs").iterdir())
+    artifacts = run / "projects" / f"qa-{tid}" / "artifacts"
+    audit = json.loads((artifacts / "coverage_audit.json").read_text())
+    assert all(
+        point["method_coverage"]
+        for unit in audit["units"] for point in unit["points"]
+    )
 
 
 @pytest.mark.anyio

@@ -8,6 +8,34 @@ from pathlib import Path
 DESIGN_FIELDS = ('用例编号', '测试模块', '用例标题', '前置条件', '操作步骤', '预期结果', '需求依据', 'case_type')
 AXES = ('normal', 'boundary', 'invalid', 'state', 'permission', 'pagination', 'recovery')
 SOURCE_TYPES = {'.md', '.txt', '.docx', '.doc', '.pdf', '.xlsx', '.xls', '.csv', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'}
+ANALYSIS_SCHEMA_VERSION = 2
+DESIGN_METHODS = {
+    'equivalence_partition', 'boundary_value', 'decision_table', 'flowchart',
+    'state_transition', 'scenario', 'permission_matrix', 'error_guessing',
+    'pairwise', 'semantic_review', 'exact_text',
+}
+ANALYSIS_CATEGORIES = {
+    'ui': ('scenario',),
+    'field_validation': ('equivalence_partition',),
+    'boundary': ('boundary_value',),
+    'required': ('equivalence_partition',),
+    'linkage': ('decision_table',),
+    'crud': ('scenario',),
+    'save_only_required': ('scenario',),
+    'save_all_fields': ('scenario',),
+    'detail_readback': ('scenario',),
+    'filter': ('equivalence_partition', 'boundary_value', 'scenario'),
+    'permission': ('permission_matrix',),
+    'flow': ('flowchart',),
+    'state_transition': ('flowchart', 'state_transition'),
+    'prompt': (),
+    'error_risk': ('error_guessing',),
+    'combination': ('pairwise',),
+}
+ANALYSIS_CONTRACT_FIELDS = (
+    'schema_version', 'source_files', 'units', 'baseline_ids',
+    'approved_exclusions', 'original_review', 'reply_ids', 'impact_context',
+)
 
 
 def execution_deferred(notes):
@@ -24,6 +52,11 @@ def design_digest(rows):
         | ({'测试数据方案': r['测试数据方案']} if '测试数据方案' in r else {})
         for r in sorted(rows, key=lambda r: r['用例编号'])
     ])
+
+
+def analysis_digest(contract):
+    """Hash the requirement basis shared by the smoke and full-design stages."""
+    return digest({key: contract.get(key) for key in ANALYSIS_CONTRACT_FIELDS})
 
 def build_contract(root, sources, baseline=(), approved_exclusions=None):
     root = Path(root).resolve()
@@ -48,7 +81,14 @@ def build_contract(root, sources, baseline=(), approved_exclusions=None):
             units.append(dict(id=f'{name}#document', source=name, title=name, sha256=hashlib.sha256(raw).hexdigest()))
     if not units:
         raise ValueError('缺少原始需求来源；提测摘要可登记为来源，但不能替代已提供的完整附件')
-    return dict(schema_version=1, source_files=[dict(path=n, sha256=hashlib.sha256((root/n).read_bytes()).hexdigest()) for n in sources], units=units, baseline_ids=list(baseline), approved_exclusions=approved_exclusions or {})
+    return dict(
+        schema_version=1,
+        analysis_schema_version=ANALYSIS_SCHEMA_VERSION,
+        source_files=[dict(path=n, sha256=hashlib.sha256((root/n).read_bytes()).hexdigest()) for n in sources],
+        units=units,
+        baseline_ids=list(baseline),
+        approved_exclusions=approved_exclusions or {},
+    )
 
 def source_lines(path):
     """Anchor textual requirements independently of the reviewer’s checklist."""
@@ -59,6 +99,166 @@ def source_lines(path):
         for number, line in enumerate(path.read_text(encoding='utf-8-sig').splitlines(), 1)
         if line.strip() and not re.match(r'^\s*(?:!\[[^\]]*\]\([^)]*\)\s*$|来源：|[-|: ]+$)', line)
     }
+
+
+def _nonempty_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def validate_requirement_analysis(contract, analysis, check):
+    """Validate the frozen requirement analysis and method derivations."""
+    check(isinstance(analysis, dict), '缺少需求分析与测试设计记录')
+    check(analysis.get('schema_version') == ANALYSIS_SCHEMA_VERSION, '需求分析记录版本无效')
+    check(analysis.get('contract_sha256') == analysis_digest(contract), '需求分析记录与当前需求版本不一致')
+    rules = analysis.get('rules')
+    check(isinstance(rules, list) and bool(rules), '需求分析没有可验证规则')
+    unit_ids = {unit['id'] for unit in contract.get('units', [])}
+    rules_by_id, items_by_id, methods_by_rule = {}, {}, {}
+    for rule in rules:
+        check(isinstance(rule, dict), '需求分析规则格式无效')
+        rule_id = rule.get('id')
+        check(_nonempty_text(rule_id) and rule_id not in rules_by_id, '需求分析规则编号为空或重复')
+        linked_units = rule.get('unit_ids')
+        check(
+            isinstance(linked_units, list) and bool(linked_units)
+            and len(linked_units) == len(set(linked_units))
+            and set(linked_units) <= unit_ids,
+            f'规则 {rule_id} 的来源章节无效',
+        )
+        check(_nonempty_text(rule.get('statement')), f'规则 {rule_id} 缺少具体验收规则')
+        categories = rule.get('categories')
+        check(
+            isinstance(categories, list) and bool(categories)
+            and len(categories) == len(set(categories))
+            and set(categories) <= set(ANALYSIS_CATEGORIES),
+            f'规则 {rule_id} 的检查类别无效',
+        )
+        required_methods = set()
+        for category in categories:
+            required_methods.update(ANALYSIS_CATEGORIES[category])
+        if 'prompt' in categories:
+            policy = rule.get('prompt_match')
+            check(policy in ('semantic', 'exact'), f'提示规则 {rule_id} 必须选择语义一致或固定文案')
+            required_methods.add('semantic_review' if policy == 'semantic' else 'exact_text')
+
+        methods = rule.get('methods')
+        check(isinstance(methods, list), f'规则 {rule_id} 缺少测试设计方法')
+        names = []
+        for method in methods:
+            check(isinstance(method, dict), f'规则 {rule_id} 的测试设计方法格式无效')
+            name = method.get('name')
+            check(name in DESIGN_METHODS and name not in names, f'规则 {rule_id} 包含无效或重复的测试设计方法')
+            names.append(name)
+            derived = method.get('items')
+            check(isinstance(derived, list) and bool(derived), f'规则 {rule_id} 的 {name} 没有推导出测试条件')
+            item_ids = []
+            for item in derived:
+                check(isinstance(item, dict), f'规则 {rule_id} 的 {name} 测试条件格式无效')
+                item_id = item.get('id')
+                check(
+                    _nonempty_text(item_id) and item_id not in items_by_id,
+                    f'规则 {rule_id} 的测试条件编号为空或重复',
+                )
+                check(_nonempty_text(item.get('condition')), f'{item_id} 缺少具体输入条件')
+                check(_nonempty_text(item.get('expected')), f'{item_id} 缺少可观察预期')
+                item_ids.append(item_id)
+                items_by_id[item_id] = {
+                    'rule_id': rule_id, 'method': name,
+                    'condition': item.get('condition'), 'expected': item.get('expected'),
+                }
+            if name == 'equivalence_partition':
+                classes = {item.get('classification') for item in derived}
+                check({'valid', 'invalid'} <= classes, f'规则 {rule_id} 的等价类必须包含有效类和无效类')
+            elif name == 'boundary_value':
+                positions = {item.get('position') for item in derived}
+                check(
+                    {'below', 'equal', 'above'} <= positions,
+                    f'规则 {rule_id} 的边界值必须包含边界前、等于边界和边界后',
+                )
+            elif name == 'decision_table':
+                pairs = {(str(item.get('condition', '')).strip(), str(item.get('expected', '')).strip()) for item in derived}
+                check(len(derived) >= 2 and len(pairs) == len(derived), f'规则 {rule_id} 的判定表至少需要两条不同的有效规则列')
+            elif name == 'flowchart':
+                kinds = {item.get('path_kind') for item in derived}
+                allowed = {'normal', 'branch', 'exception', 'repeat', 'recovery'}
+                check(
+                    kinds <= allowed and 'normal' in kinds and bool(kinds - {'normal'}),
+                    f'规则 {rule_id} 的流程图需要正常路径及至少一个业务分支、异常或恢复路径',
+                )
+            elif name in {'state_transition', 'permission_matrix'}:
+                outcomes = {item.get('allowed') for item in derived}
+                check(
+                    {True, False} <= outcomes,
+                    f'规则 {rule_id} 的 {name} 必须同时包含允许和拒绝场景',
+                )
+            elif name == 'error_guessing':
+                check(all(_nonempty_text(item.get('basis')) for item in derived), f'规则 {rule_id} 的错误推测缺少推测依据')
+            elif name == 'pairwise':
+                check(len(derived) >= 2, f'规则 {rule_id} 的配对组合至少需要两个组合行')
+        check(required_methods <= set(names), f'规则 {rule_id} 缺少适用测试设计方法: {"、".join(sorted(required_methods - set(names)))}')
+        rules_by_id[rule_id] = rule
+        methods_by_rule[rule_id] = set(names)
+    remaining = sorted(unit_ids - {unit_id for rule in rules for unit_id in rule['unit_ids']})
+    check(not remaining, '需求分析没有为全部需求章节建立规则: ' + '、'.join(remaining[:8]))
+    return {'rules': rules_by_id, 'items': items_by_id, 'methods_by_rule': methods_by_rule}
+
+
+def _validate_method_coverage(analysis_info, audit, byid, check):
+    excluded_units = {
+        unit.get('id') for unit in audit.get('units', [])
+        if isinstance(unit, dict) and unit.get('excluded')
+    }
+    required_rules = {
+        rule_id for rule_id, rule in analysis_info['rules'].items()
+        if set(rule.get('unit_ids', [])) - excluded_units
+    }
+    covered = set()
+    referenced = set()
+    for unit in audit.get('units', []):
+        if unit.get('excluded'):
+            continue
+        for point in unit.get('points', []):
+            rule_ids = point.get('analysis_rule_ids')
+            check(
+                isinstance(rule_ids, list) and bool(rule_ids)
+                and len(rule_ids) == len(set(rule_ids))
+                and set(rule_ids) <= set(analysis_info['rules']),
+                f'{unit.get("id")} 的验收点没有关联有效的需求分析规则',
+            )
+            referenced.update(rule_ids)
+            assertion_cases = {
+                item.get('case_id') for item in point.get('assertions', [])
+                if isinstance(item, dict) and isinstance(item.get('case_id'), str)
+            }
+            evidence = point.get('method_coverage')
+            check(isinstance(evidence, list), f'{unit.get("id")} 的验收点缺少测试方法覆盖映射')
+            for row in evidence:
+                check(isinstance(row, dict), f'{unit.get("id")} 的测试方法覆盖映射格式无效')
+                rule_id, method, item_id, case_id = row.get('rule_id'), row.get('method'), row.get('item_id'), row.get('case_id')
+                detail = analysis_info['items'].get(item_id)
+                check(
+                    detail is not None and detail['rule_id'] == rule_id and detail['method'] == method,
+                    f'{unit.get("id")} 引用了不存在的测试设计条件',
+                )
+                check(rule_id in rule_ids, f'测试设计条件 {item_id} 不属于该验收点关联的规则')
+                check(case_id in byid and case_id in assertion_cases, f'测试设计条件 {item_id} 没有关联当前验收点的具体用例断言')
+                if detail['method'] == 'exact_text':
+                    expected_value = byid[case_id].get('预期结果', [])
+                    expected_text = '\n'.join(str(value) for value in expected_value) if isinstance(expected_value, list) else str(expected_value)
+                    expected_fixed = analysis_info['items'][item_id].get('expected', '')
+                    check(
+                        bool(expected_fixed) and expected_fixed in expected_text,
+                        f'固定文案条件 {item_id} 的要求文字没有逐字出现在用例 {case_id} 的预期结果中',
+                    )
+                covered.add(item_id)
+    required_items = {
+        item_id for item_id, detail in analysis_info['items'].items()
+        if detail['rule_id'] in required_rules
+    }
+    missing = sorted(required_items - covered)
+    check(not missing, '测试设计方法推导的条件尚未覆盖: ' + '、'.join(missing[:12]))
+    missing_rules = sorted(required_rules - referenced)
+    check(not missing_rules, '需求分析规则没有进入覆盖审计: ' + '、'.join(missing_rules[:12]))
 
 
 def validate_original_sources(contract, audit, root, assertions, dimensions, check):
@@ -142,7 +342,7 @@ def validate_original_sources(contract, audit, root, assertions, dimensions, che
     check(reviewed_business_rule, '原始需求缺少可验收规则到用例预期的映射')
 
 
-def validate(contract, audit, rows, root=None):
+def validate(contract, audit, rows, root=None, analysis=None):
     def check(ok, reason):
         if not ok: raise ValueError('覆盖评审未通过: ' + reason)
     check(isinstance(audit, dict) and isinstance(contract, dict), '评审文件格式错误')
@@ -158,6 +358,10 @@ def validate(contract, audit, rows, root=None):
             check(p.is_relative_to(root) and p.is_file(), '需求来源文件缺失')
             check(hashlib.sha256(p.read_bytes()).hexdigest() == item['sha256'], '需求文件变更，需重建清单并复核')
     smoke_only = contract.get("design_scope") == "smoke"
+    analysis_info = None
+    if contract.get('analysis_schema_version') == ANALYSIS_SCHEMA_VERSION:
+        analysis_info = validate_requirement_analysis(contract, analysis, check)
+        check(audit.get('analysis_sha256') == digest(analysis), '需求分析或测试设计记录在评审后已变化')
     expected_ids = {u['id'] for u in contract['units']}
     entries, base = [], []
 
@@ -197,6 +401,8 @@ def validate(contract, audit, rows, root=None):
                 check(bool(point.get('rule', '').strip()), label + '规则为空')
                 assertions(point.get('assertions'), label)
                 dimensions(point.get('dimensions'), label)
+        if analysis_info is not None:
+            _validate_method_coverage(analysis_info, audit, byid, check)
         base = audit.get('baseline', [])
         check(len(base) == len(contract['baseline_ids']) and {x['id'] for x in base} == set(contract['baseline_ids']), '已有基线编号遗漏或重复')
         for item in base:
@@ -223,16 +429,46 @@ def validate(contract, audit, rows, root=None):
     check(not audit.get('unresolved_gaps'), '仍有未覆盖的需求点')
     return dict(cases=len(rows), source_units=len(entries), baseline_cases=len(base), smoke_cases=len(smoke_ids), status='passed')
 
-def independent_gaps(contract, rows, verdict):
+def independent_gaps(contract, rows, verdict, analysis=None):
     """Cross-check a second review against the original source inventory."""
     if not isinstance(verdict, dict) or verdict.get("cases_sha256") != design_digest(rows) or verdict.get("contract_sha256") != digest(contract):
         raise ValueError("独立复核缺失或版本不一致")
+    gaps = []
+    if contract.get('analysis_schema_version') == ANALYSIS_SCHEMA_VERSION:
+        def check(ok, reason):
+            if not ok:
+                raise ValueError('独立方法复核无效: ' + reason)
+        info = validate_requirement_analysis(contract, analysis, check)
+        expected_methods = {
+            (rule_id, method)
+            for rule_id, methods in info['methods_by_rule'].items() for method in methods
+        }
+        reviews = verdict.get('method_reviews')
+        if not isinstance(reviews, list):
+            raise ValueError('独立复核缺少测试方法复核记录')
+        seen = set()
+        for review in reviews:
+            if not isinstance(review, dict):
+                raise ValueError('独立复测试方法记录格式无效')
+            key = (review.get('rule_id'), review.get('method'))
+            if key not in expected_methods or key in seen:
+                raise ValueError('独立复核包含无效或重复的测试方法')
+            seen.add(key)
+            reason = review.get('reason')
+            if review.get('status') == 'gap':
+                if not _nonempty_text(reason):
+                    raise ValueError('独立复核缺口缺少方法依据')
+                gaps.append(f'{key[0]}/{key[1]} · {reason[:300]}')
+            elif review.get('status') != 'confirmed' or not _nonempty_text(reason):
+                raise ValueError('独立复核没有给出测试方法确认依据')
+        if seen != expected_methods:
+            missing = sorted(expected_methods - seen)
+            raise ValueError('独立复核没有逐项核对测试设计方法: ' + '、'.join(f'{a}/{b}' for a, b in missing[:8]))
     expected = {unit["id"] for unit in contract["units"]}
     checks = verdict.get("checks")
     if not isinstance(checks, list) or len(checks) != len(expected):
         raise ValueError("独立复核没有逐章核对原始需求")
     codes = {row["用例编号"] for row in rows}
-    gaps = []
     for check in checks:
         if not isinstance(check, dict) or check.get("id") not in expected:
             raise ValueError("独立复核章节无效或重复")
@@ -305,7 +541,7 @@ def audit_unit_case_ids(audit):
     return result
 
 
-def incremental_plan(contract, previous_rows, rows, previous_audit, audit, baseline):
+def incremental_plan(contract, previous_rows, rows, previous_audit, audit, baseline, analysis=None):
     """Select the source units affected by a case-review repair.
 
     Returns ``None`` when no reliable full-review baseline exists, so the caller
@@ -314,7 +550,7 @@ def incremental_plan(contract, previous_rows, rows, previous_audit, audit, basel
     if not isinstance(baseline, dict) or baseline.get("mode") not in (None, "full"):
         return None
     try:
-        independent_gaps(contract, previous_rows, baseline)
+        independent_gaps(contract, previous_rows, baseline, analysis)
     except (TypeError, ValueError, KeyError):
         return None
     if not isinstance(previous_audit, dict) or not isinstance(audit, dict):
@@ -370,7 +606,7 @@ def incremental_plan(contract, previous_rows, rows, previous_audit, audit, basel
     }
 
 
-def merge_incremental_review(contract, rows, baseline, delta, affected_unit_ids):
+def merge_incremental_review(contract, rows, baseline, delta, affected_unit_ids, analysis=None):
     """Merge an incremental verdict into the full baseline and validate it."""
     if not isinstance(delta, dict) or delta.get("mode") != "incremental":
         raise ValueError("增量复核结果格式错误")
@@ -407,7 +643,38 @@ def merge_incremental_review(contract, rows, baseline, delta, affected_unit_ids)
         "checked_unit_ids": sorted(expected),
         "checks": merged,
     }
-    gaps = independent_gaps(contract, rows, verdict)
+    if contract.get('analysis_schema_version') == ANALYSIS_SCHEMA_VERSION:
+        def method_check(ok, reason):
+            if not ok:
+                raise ValueError('增量方法复核无效: ' + reason)
+        info = validate_requirement_analysis(contract, analysis, method_check)
+        affected = set(affected_unit_ids)
+        allowed_methods = {
+            (rule_id, method)
+            for rule_id, rule in info['rules'].items()
+            if affected & set(rule.get('unit_ids', []))
+            for method in info['methods_by_rule'][rule_id]
+        }
+        provided = delta.get('method_reviews')
+        if not isinstance(provided, list):
+            raise ValueError('增量独立复核缺少测试方法复核记录')
+        replacements = {}
+        for item in provided:
+            if not isinstance(item, dict):
+                raise ValueError('增量测试方法复核格式无效')
+            key = (item.get('rule_id'), item.get('method'))
+            if key not in allowed_methods or key in replacements:
+                raise ValueError('增量复核包含范围外或重复的测试方法')
+            replacements[key] = item
+        if set(replacements) != allowed_methods:
+            raise ValueError('增量复核没有覆盖全部受影响的测试方法')
+        existing = {
+            (item.get('rule_id'), item.get('method')): item
+            for item in baseline.get('method_reviews', []) if isinstance(item, dict)
+        }
+        existing.update(replacements)
+        verdict['method_reviews'] = list(existing.values())
+    gaps = independent_gaps(contract, rows, verdict, analysis)
     if gaps:
         raise ValueError("增量独立复核发现遗漏：" + "、".join(gaps)[:500])
     return verdict
@@ -418,6 +685,8 @@ def validate_project(project):
     artifacts = project/'artifacts'
     contract = json.loads((artifacts/'coverage_contract.json').read_text())
     audit = json.loads((artifacts/'coverage_audit.json').read_text())
+    analysis_path = artifacts / 'requirement_analysis.json'
+    analysis = json.loads(analysis_path.read_text()) if analysis_path.is_file() else None
     data = json.loads((project/'cases/test_cases.json').read_text())
     from .requirement_qa import validate as validate_questions
     validate_questions(json.loads((artifacts/"questions.json").read_text()), contract.get("reply_ids", []), require_resolved=True)
@@ -425,4 +694,7 @@ def validate_project(project):
         if not (artifacts/"impact_analysis.md").read_text().strip(): raise ValueError("缺少影响分析文档")
         from .impact import validate as validate_impact
         validate_impact(contract["impact_context"], json.loads((artifacts/'impact_analysis.json').read_text()), data['cases'] if isinstance(data,dict) else data)
-    return validate(contract, audit, data['cases'] if isinstance(data, dict) else data, (project / contract.get("source_base", ".")).resolve())
+    return validate(
+        contract, audit, data['cases'] if isinstance(data, dict) else data,
+        (project / contract.get("source_base", ".")).resolve(), analysis,
+    )

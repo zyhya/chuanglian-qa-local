@@ -279,6 +279,7 @@ def routes(same_origin, require_user):
             return {
                 "cases": q.review_rows(db, tid),
                 "coverage": units,
+                "coverageSummary": q.coverage_summary(units),
                 "functionTree": ticket_functions.snapshot(db, tid),
                 "reReviewScope": review_incremental.preview(store, db, tid),
                 "waiting": bool(

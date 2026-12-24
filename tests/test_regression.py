@@ -420,9 +420,12 @@ if j["phase"] == "review":
     if "独立复核 projects/" in prompt:
         folder = Path("projects") / ("qa-" + str(j["id"])) / "artifacts"
         audit = json.loads((folder / "coverage_audit.json").read_text())
+        analysis = json.loads((folder / "requirement_analysis.json").read_text())
         checks = [dict(id=u["id"], status="covered", case_ids=["S1"], reason="核对课程状态") for u in audit["units"]]
+        methods = [dict(rule_id=rule["id"], method=method["name"], status="confirmed", reason="已按原文核对方法")
+                   for rule in analysis["rules"] for method in rule["methods"]]
         (folder / "independent_review.json").write_text(json.dumps(dict(checks=checks,
-            contract_sha256=audit["contract_sha256"], cases_sha256=audit["cases_sha256"])))
+            contract_sha256=audit["contract_sha256"], cases_sha256=audit["cases_sha256"], method_reviews=methods)))
         sys.exit(0)
     sys.path[:0]=TEST_PATHS
     from coverage_fixture import write

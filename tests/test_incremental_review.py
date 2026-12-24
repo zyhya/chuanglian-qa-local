@@ -8,7 +8,7 @@ import pytest
 from backend import casework, coverage_audit, quality, review_incremental
 from backend.runner import Runner
 from backend.store import Store, now
-from coverage_fixture import AXES, product_scope, record_resolved_review
+from coverage_fixture import AXES, method_reviews, product_scope, record_resolved_review
 from test_casework import fields
 
 
@@ -38,10 +38,29 @@ def _write_run(store, tid, rows, *, gap=False, full_marker=False):
     unit_id = contract["units"][0]["id"]
     assertions = [{"case_id": row["用例编号"], "assertion": row["预期结果"][0]} for row in rows]
     dims = {axis: {"not_applicable_reason": "夹具不涉及该维度"} for axis in AXES}
+    rule = {
+        "id": "R001", "unit_ids": [unit_id], "statement": "创建或修改后回查成功",
+        "categories": ["crud"],
+        "methods": [{"name": "scenario", "items": [{
+            "id": "R001-S1", "condition": "创建或修改业务", "expected": "结果独立回查成功",
+        }]}],
+    }
+    analysis = {
+        "schema_version": 2, "contract_sha256": coverage_audit.analysis_digest(contract),
+        "rules": [rule],
+    }
     audit = {
         "contract_sha256": coverage_audit.digest(contract),
+        "analysis_sha256": coverage_audit.digest(analysis),
         "cases_sha256": coverage_audit.design_digest(rows),
-        "units": [{"id": unit_id, "points": [{"rule": "创建或修改后回查成功", "assertions": assertions, "dimensions": dims}]}],
+        "units": [{"id": unit_id, "points": [{
+            "rule": "创建或修改后回查成功", "analysis_rule_ids": ["R001"],
+            "assertions": assertions, "dimensions": dims,
+            "method_coverage": [{
+                "rule_id": "R001", "method": "scenario", "item_id": "R001-S1",
+                "case_id": rows[0]["用例编号"],
+            }],
+        }]}],
         "baseline": [],
         "smoke": [{
             "core_function": "核心创建", "source_unit_ids": [unit_id],
@@ -59,7 +78,8 @@ def _write_run(store, tid, rows, *, gap=False, full_marker=False):
         "reason": "缺少更新后回查" if gap else "已核对原文与当前断言",
     }]
     verdict = {"mode": "full" if full_marker else "incremental-merged", "contract_sha256": audit["contract_sha256"],
-               "cases_sha256": audit["cases_sha256"], "checks": checks}
+               "cases_sha256": audit["cases_sha256"], "checks": checks,
+               "method_reviews": method_reviews(analysis)}
     matrix = {"project_id": project, "matrix": [{
         "feature_id": "F1", "feature_point": "模块一", "source_type": "coverage", "source_ref": "scope.md#L1",
         "case_ids": [row["用例编号"] for row in rows], "coverage_status": "covered", "uncovered_reason": "",
@@ -69,6 +89,7 @@ def _write_run(store, tid, rows, *, gap=False, full_marker=False):
     }]}
     artifacts = root / "projects" / project / "artifacts"
     (artifacts / "coverage_contract.json").write_text(json.dumps(contract, ensure_ascii=False))
+    (artifacts / "requirement_analysis.json").write_text(json.dumps(analysis, ensure_ascii=False))
     (artifacts / "coverage_audit.json").write_text(json.dumps(audit, ensure_ascii=False))
     (artifacts / "independent_review.json").write_text(json.dumps(verdict, ensure_ascii=False))
     (artifacts / "coverage_matrix.json").write_text(json.dumps(matrix, ensure_ascii=False))
@@ -128,12 +149,22 @@ if "增量用例复核 projects/" in prompt:
     evidence = read(root / "inputs/scope-evidence.json")
     cases = read(root / "inputs/scope-cases.json")["cases"]
     compact = evidence["unitEvidence"][0]["baselineAudit"]
+    analysis_rules = {rule["id"]: rule for rule in evidence.get("analysisRules", [])}
     patch_points = []
     for point in compact.get("points", []):
+        method_coverage = []
+        for rule_id in point.get("analysisRuleIds", []):
+            for method in analysis_rules[rule_id].get("methods", []):
+                for item in method.get("items", []):
+                    for row in cases:
+                        method_coverage.append({"rule_id": rule_id, "method": method["name"],
+                                                "item_id": item["id"], "case_id": row["用例编号"]})
         patch_points.append({
             "rule": point["rule"],
+            "analysis_rule_ids": point.get("analysisRuleIds", []),
             "assertions": [{"case_id": row["用例编号"], "assertion": row["预期结果"][0]} for row in cases],
             "dimensions": {},
+            "method_coverage": method_coverage,
         })
     patch = {"id": compact["id"], "points": patch_points}
     out = {"mode": "incremental", "baseline_version": spec["baselineVersion"],
@@ -155,6 +186,14 @@ if "只检查本次冻结" in prompt:
                        "reason": "缺少边界场景" if gap else "已按原始片段核对本次新增与修改用例"})
     out = {"mode": "incremental", "base_cases_sha256": spec["base_cases_sha256"],
            "contract_sha256": spec["contract_sha256"], "cases_sha256": spec["cases_sha256"], "checks": checks}
+    reviews = []
+    for rule in spec.get("analysis_rules", []):
+        for method in rule.get("methods", []):
+            method_gap = GAP and len(reviews) == 0
+            reviews.append({"rule_id": rule["id"], "method": method["name"],
+                            "status": "gap" if method_gap else "confirmed",
+                            "reason": "缺少等价类或流程条件" if method_gap else "已按原始资料独立推导确认"})
+    out["method_reviews"] = reviews
     (root / "artifacts/incremental_independent.json").write_text(json.dumps(out, ensure_ascii=False))
     sys.exit(0)
 log("unexpected-full-review")

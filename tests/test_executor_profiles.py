@@ -301,8 +301,12 @@ text = sys.stdin.read() if args[0] == "exec" else Path(prefix + "-instructions.m
 if "independent_review.json" in text and "coverage_contract.json" in text:
     folder = Path("projects") / ("qa-" + str(job["id"])) / "artifacts"
     audit = json.loads((folder / "coverage_audit.json").read_text())
+    analysis = json.loads((folder / "requirement_analysis.json").read_text())
     checks = [dict(id=u["id"], status="covered", case_ids=["A001"], reason="fixture verified") for u in audit["units"]]
-    verdict = dict(contract_sha256=audit["contract_sha256"], cases_sha256=audit["cases_sha256"], checks=checks)
+    method_reviews = [dict(rule_id=rule["id"], method=method["name"], status="confirmed", reason="fixture method verified")
+                      for rule in analysis["rules"] for method in rule["methods"]]
+    verdict = dict(contract_sha256=audit["contract_sha256"], cases_sha256=audit["cases_sha256"],
+                   checks=checks, method_reviews=method_reviews)
     (folder / "independent_review.json").write_text(json.dumps(verdict))
     sys.exit(0)
 assert "renamed-orders" in text

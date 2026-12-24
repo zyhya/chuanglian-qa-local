@@ -159,6 +159,14 @@ export type ReReviewScope = {
 };
 export type ReviewBook = {
   cases: ReviewRow[];
+  coverageSummary?: {
+    units: number;
+    rules: number;
+    methods: number;
+    conditions: number;
+    coveredConditions: number;
+    missingConditions: { ruleId: string; method: string; itemId: string; condition: string; expected: string }[];
+  };
   coverage: {
     id: string;
     title: string;
@@ -166,6 +174,15 @@ export type ReviewBook = {
     points?: {
       rule: string;
       caseIds: string[];
+      analysisRuleIds?: string[];
+      methods?: {
+        ruleId: string;
+        method: string;
+        itemId: string;
+        condition: string;
+        expected: string;
+        caseIds: string[];
+      }[];
       dimensions?: { axis: string; value: string; caseIds: string[] }[];
     }[];
     caseIds: string[];
@@ -553,16 +570,41 @@ export function demoReview(t: Ticket): ReviewBook {
       };
     }
   }
+  const coveredCodes = rows
+    .filter((r) => r.definition["需求依据"])
+    .map((r) => r.code);
   return {
     cases: rows,
+    coverageSummary: {
+      units: 1,
+      rules: 1,
+      methods: 1,
+      conditions: 1,
+      coveredConditions: coveredCodes.length ? 1 : 0,
+      missingConditions: coveredCodes.length ? [] : [{
+        ruleId: "DEMO-R1", method: "scenario", itemId: "DEMO-R1-S1",
+        condition: "按示例提测范围完成页面操作或业务提交",
+        expected: "结果可观察并能在对应入口重新查询",
+      }],
+    },
     coverage: [
       {
         id: "scope",
         title: t.scope,
-        rules: [],
-        caseIds: rows
-          .filter((r) => r.definition["需求依据"])
-          .map((r) => r.code),
+        rules: [t.scope || "示例功能规则"],
+        points: [{
+          rule: t.scope || "示例功能规则",
+          caseIds: coveredCodes,
+          analysisRuleIds: ["DEMO-R1"],
+          methods: [{
+            ruleId: "DEMO-R1", method: "scenario", itemId: "DEMO-R1-S1",
+            condition: "按示例提测范围完成页面操作或业务提交",
+            expected: "结果可观察并能在对应入口重新查询",
+            caseIds: coveredCodes,
+          }],
+          dimensions: [],
+        }],
+        caseIds: coveredCodes,
       },
     ],
     functionTree: tree,

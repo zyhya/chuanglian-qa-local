@@ -171,6 +171,9 @@
 .case-coverage dt { font-weight: 600; }
 .case-coverage dd { margin: 2px 0 0; color: var(--secondary); }
 .case-coverage ul { margin: 0; padding-left: 1.25em; }
+.case-coverage .coverage-methods { margin: 4px 0 5px; padding: 5px 8px; border-left: 2px solid var(--line); color: var(--secondary); }
+.case-coverage .coverage-methods > strong { display: block; margin-bottom: 2px; color: var(--ink); font-size: 12px; }
+.case-coverage .method-missing { color: var(--danger, #b42318); font-weight: 600; }
 .review-next .quality-check { margin: 0 0 10px; background: var(--surface); }
 .review-scope-summary {
   display: grid; gap: 4px; margin: 0 0 12px; padding: 10px 12px;

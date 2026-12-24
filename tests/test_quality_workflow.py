@@ -501,7 +501,8 @@ def test_duplicate_generated_case_keeps_suite_revision_and_coverage(tmp_path):
     audit = json.loads((folder / "artifacts/coverage_audit.json").read_text())
     assert audit["units"][0]["points"][0]["assertions"][0]["case_id"] == "LIB-8"
     assert audit["smoke"][0]["case_ids"] == ["LIB-8"]
-    assert coverage_audit.validate(contract, audit, rows, root)["status"] == "passed"
+    analysis = json.loads((folder / "artifacts/requirement_analysis.json").read_text())
+    assert coverage_audit.validate(contract, audit, rows, root, analysis)["status"] == "passed"
 
 
 @pytest.mark.anyio

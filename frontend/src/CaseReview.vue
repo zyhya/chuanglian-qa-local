@@ -110,6 +110,19 @@ const functionStateLabel: Record<string, string> = {
 const functionStateTone: Record<string, string> = {
   covered: "positive", pending: "warning", uncovered: "negative", excluded: "active",
 };
+const methodLabels: Record<string, string> = {
+  equivalence_partition: "等价类划分",
+  boundary_value: "边界值",
+  decision_table: "判定表",
+  flowchart: "流程图",
+  state_transition: "状态迁移",
+  scenario: "场景法",
+  permission_matrix: "权限矩阵",
+  error_guessing: "错误推测",
+  pairwise: "配对组合",
+  semantic_review: "文案语义核对",
+  exact_text: "固定文案核对",
+};
 function selectFeature(featureId: string) {
   selectedFeatureId.value = featureId;
 }
@@ -354,11 +367,23 @@ async function confirmManualReview() {
       </section>
       <section v-if="coverageOpen && b.coverage.length" id="case-coverage" class="case-coverage" aria-label="验收要点与覆盖情况">
         <h3>验收要点与覆盖情况</h3>
+        <p v-if="b.coverageSummary" class="field-help">
+          {{ b.coverageSummary.rules }} 条需求规则 · {{ b.coverageSummary.methods }} 类测试设计方法 ·
+          已覆盖 {{ b.coverageSummary.coveredConditions }}/{{ b.coverageSummary.conditions }} 个条件
+        </p>
         <dl v-for="u in b.coverage" :key="u.id">
           <dt>{{ u.title }}</dt>
           <dd v-if="u.points?.length"><ul>
             <li v-for="(point, i) in u.points" :key="i">
               {{ point.rule }} · {{ point.caseIds.join("、") || "尚未覆盖" }}
+              <div v-if="point.methods?.length" class="coverage-methods">
+                <strong>设计方法</strong>
+                <div v-for="method in point.methods" :key="method.ruleId + '/' + method.method + '/' + method.itemId"
+                  :class="{ 'method-missing': !method.caseIds.length }">
+                  {{ methodLabels[method.method] || method.method }} · {{ method.condition }} → 预期 {{ method.expected }}
+                  · {{ method.caseIds.length ? method.caseIds.join("、") : "尚未关联用例" }}
+                </div>
+              </div>
               <details v-if="point.dimensions?.length">
                 <summary>查看 {{ point.dimensions.length }} 个场景的覆盖关系</summary>
                 <div v-for="(scenario, index) in point.dimensions" :key="index">

@@ -67,6 +67,29 @@ def test_bundled_workflows_create_data_during_execution_with_bulk_confirmation()
                 assert "先准备冒烟" not in reference
 
 
+def test_bundled_workflows_require_requirement_analysis_and_methods():
+    manifest = json.loads((ASSETS / "workflow-skill-versions.json").read_text())
+    for filename, entry in zip(
+        ("a-e2e-test-workflow.zip", "a-e2e-test-workflow-playwright.zip"), manifest
+    ):
+        _, _, digest, _ = prepare(filename, (ASSETS / filename).read_bytes())
+        assert digest == entry["digest"]
+        with ZipFile(ASSETS / filename) as package:
+            skill = package.read("SKILL.md").decode()
+            assert "requirement_analysis.json" in skill
+            assert "等价类、边界值、判定表" in skill
+            assert "method_coverage" in skill and "method_reviews" in skill
+            reference = package.read("references/requirement-analysis.md").decode()
+            for method in ("equivalence_partition", "boundary_value", "decision_table",
+                           "flowchart", "semantic_review", "exact_text"):
+                assert method in reference
+            methods = package.read("references/case-design/test-design-methods.md").decode()
+            assert "字段联动" in methods and "只填必填保存" in methods and "全部字段保存" in methods
+            audit = package.read("assets/starter-repo/framework/coverage_audit.py").decode()
+            assert "ANALYSIS_SCHEMA_VERSION = 2" in audit
+            assert "_validate_method_coverage" in audit
+
+
 def test_bundled_workflows_accept_bounded_text_input_controls():
     manifest = json.loads((ASSETS / "workflow-skill-versions.json").read_text())
     for filename, entry in zip(

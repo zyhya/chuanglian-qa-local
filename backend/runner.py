@@ -33,17 +33,26 @@ class IndependentReviewOutputError(ValueError):
     """The independent reviewer returned without a valid, usable verdict."""
 
 
+DESIGN_METHOD_INSTRUCTIONS = """
+需求分析先于用例编写。先逐章读取完整原始资料和已确认答疑，创作并保存 artifacts/requirement_analysis.json，再依据该文件编写或补全 cases/test_cases.json。格式：
+{"schema_version":2,"contract_sha256":analysis_digest(contract),"rules":[{"id":"R001","unit_ids":["来源章节ID"],"statement":"具体可验收规则","categories":["规则类别"],"prompt_match":"semantic|exact（仅提示规则）","methods":[{"name":"方法名","items":[{"id":"条件ID","condition":"输入条件或角色场景","expected":"可观察结果",以及方法要求字段}]}]}]}。
+规则类别及必用方法：ui→scenario；field_validation、required→equivalence_partition；boundary→boundary_value；linkage→decision_table；crud、save_only_required、save_all_fields、detail_readback→scenario；filter→equivalence_partition、boundary_value和scenario；permission→permission_matrix；flow→flowchart；state_transition→flowchart和state_transition；prompt→按语义或固定文案选择semantic_review或exact_text；error_risk→error_guessing；combination→pairwise。
+方法条件必须具体：equivalence_partition 的 classification 同时含 valid 和 invalid；boundary_value 的 position 含 below、equal、above；decision_table 至少两条不同规则列；flowchart 的 path_kind 含 normal 以及 branch/exception/repeat/recovery；state_transition、permission_matrix 的 allowed 同时含 true 和 false；error_guessing 每项有 basis；pairwise 至少两个条件。提示文案默认 prompt_match=semantic，只有需求明确要求固定文字才写 exact，且 exact_text 条件的 expected 写固定原文，该文字必须逐字出现在关联用例的预期结果中。所有规则必须覆盖全部需求章节，含义不清的规则进入答疑，不能猜测。
+在 coverage_audit.json 写 analysis_sha256=digest(requirement_analysis)。每个验收点增加 analysis_rule_ids 和 method_coverage；method_coverage 每项含 rule_id、method、item_id、case_id，必须把 requirement_analysis 的每个推导条件关联到该验收点已有断言的具体用例。先设计的方法条件必须逐项有实际用例预期，不得只在分析文件声明。
+"""
+
 COVERAGE_INSTRUCTIONS = """设计与评审遵循下列平台覆盖约定；所选 Skill 含 references/coverage-audit.md 时同时读取。
 coverage_contract.json 是执行器根据本单全部附件、摘要、已确认口径与已有编号生成的冻结清单；禁止删减或改写。
+先读取并检查 requirement_analysis.json；首次设计时先完成需求规则拆分和测试设计方法推导，再编写用例。后续补充、自动修订或人工变更沿用同一规则编号和方法，只补缺失条件。
 先逐个原始章节拆解规则，再对 normal/boundary/invalid/state/permission/pagination/recovery 七维度列具体取值；逐类型、逐入口、阈值前/等于/后、首屏/未加载页、成功/失败/重试不能仅写“覆盖边界”。
 生成 artifacts/coverage_audit.json。当前工作目录的 qa_coverage.py 提供 digest、design_digest。也可先写出完整用例 JSON，再读取平台更新的 review-hashes.json，使用与最新用例对应的哈希。
-units 恰好对应 contract.units，每项 points 包含 rule、assertions 和 dimensions；每个 assertions 项含 case_id 与来自该用例预期的准确 assertion 文本。
+units 恰好对应 contract.units，每项 points 包含 rule、analysis_rule_ids、assertions、dimensions 和 method_coverage；每个 assertions 项含 case_id 与来自该用例预期的准确 assertion 文本，method_coverage 逐项关联需求分析推导条件和用例。
 每个 dimensions 值为 variants（每项 value、assertions）或具体 not_applicable_reason。现有基线每个编号在 baseline 数组登记 id、assertions；合并时逐断言保留。reviews 两轮分别登记 round=1/2、source_based=true 与具体 notes。unresolved_gaps 未结清不能评审通过。
 必须从原始章节反查，第二轮重点找未枚举条件、分页加载、关联更新和恢复异常。不能用生成矩阵证明自身完整，不能用数量凑齐代替覆盖。不要借需求无账号将可设计分支删除。
 contract_sha256=digest(contract)，cases_sha256=design_digest(全量用例)。任何预期或用例设计变更后重新评审。
 audit.smoke 逐项登记 core_function、source_unit_ids、case_ids、business_endpoint、readback，必须恰好覆盖所有【冒烟】标记用例。核心功能逐项从完整需求反查，写入类完成真实提交与独立回查；不能只测打开弹窗/可选项。各关键入口和不同处理链路的资源类型有正向代表，不能用视频成功覆盖课件/交互课件。
 已有编号保留，不覆盖历史结果；修改断言的用例需要重新执行。选定执行批次不要求重新生成全量审计。
-"""
+""" + DESIGN_METHOD_INSTRUCTIONS
 
 ORIGINAL_REVIEW_INSTRUCTIONS = """
 coverage_contract.json 的 original_review 声明本轮必须核对的原始来源。按 Skill 的 references/coverage-audit.md 在 coverage_audit.json 登记 original_review.files。逐条摘录真实原文、绑定用例及断言，核对配图、表格及业务边界。保留全部已上传的原始附件。若还有原型链接，优先使用完整的飞书快照；无法取得快照时，经授权访问后将原文和原图存入本批 artifacts/requirements-original，或记录已上传的哪份完整原始附件可提供同一套验收依据。读取失败或原型有缺页时保留草稿，并登记具体缺失资料。提测摘要、答疑结论和前版清单不能代替原始来源。
@@ -277,6 +286,7 @@ def restore_review_confirmations(store):
             artifacts = root / "projects" / project / "artifacts"
             contract = read_json(root, artifacts / "coverage_contract.json")
             audit = read_json(root, artifacts / "coverage_audit.json")
+            analysis = read_json(root, artifacts / "requirement_analysis.json")
             replies = {r[0] for r in db.execute("SELECT id FROM requirement_replies WHERE ticket_id=?", (tid,))}
             if not isinstance(contract, dict) or set(contract.get("reply_ids") or []) != replies:
                 continue
@@ -287,12 +297,12 @@ def restore_review_confirmations(store):
                     code: quality.signature(row) for code, row in saved.items()
                 }:
                     continue
-                coverage_audit.validate(contract, audit, rows, root)
+                coverage_audit.validate(contract, audit, rows, root, analysis)
                 if contract.get("independent_review"):
                     verdict = read_json(root, artifacts / "independent_review.json")
                     if not isinstance(verdict, dict) or verdict.get("mode") not in (None, "full"):
                         continue
-                    if coverage_audit.independent_gaps(contract, rows, verdict):
+                    if coverage_audit.independent_gaps(contract, rows, verdict, analysis):
                         continue
                 if contract.get("impact_context") is not None:
                     impact.validate(contract["impact_context"], read_json(root, artifacts / "impact_analysis.json"), rows)
@@ -369,16 +379,16 @@ def prompt(project, job):
 全量用例评审输出 artifacts/impact_analysis.json 和便于阅读的 impact_analysis.md。JSON需包含 reviewed=true, context_sha256=digest(impact_context), cases_sha256=design_digest(全量用例), chains, history_review, excluded_environments, unresolved_gaps。chains 每项含 change、historical_impact、nodes（有序节点，每项environment_id、case_ids、business_endpoint、readback，未配置多端时environment_id=null）、compatibility_case_ids或compatibility_not_applicable_reason。新增直播等类型需分析创建/编辑、班级关联、学员展示、学习与结果回查，并加入原录播兼容代表；未定义的学习规则进入答疑。history_review逐项对应历史(ticket_id,case_id)，decision=regression/unaffected/superseded，reason写实际依据，regression另有current_case_ids落到本轮用例。选端未参与链路时excluded_environments列environment_id及reason。不能凭无历史文件推断没有历史依赖；先识别上下游并设计关联回归。影响分析校验失败不能完成正式用例评审。
 需求分析后单独进入 requirement_qa（需求答疑）阶段。无论有无疑问均生成 projects/{project}/artifacts/questions.json：reviewed=true，summary，processed_reply_ids，questions 数组。每项 id（稳定编号）、title、source（具体章节/原型）、description（冲突）、impact、ask、status（pending/answered/clarify）、decision、answer_ref；已确认项必须有口径及答复出处。截图放 artifacts/requirement-evidence，在问题 evidence 数组中用相对 artifacts 的路径引用；需要红框标注，保留原图。另生成便于产品回复的 requirement_questions.md，可选带图的 requirement_questions.docx。平台会展示清单并提供文档及图片包下载。
 先读取 submission.productReplies 的所有文件和 previous-questions.json，逐编号处理产品回复，登记实际解析的 processed_reply_ids。没有回答、仍冲突或只回复一部分的不能自行关闭。新回复会使旧评审失效；先更新需求基线与受影响的用例，重新评审，再执行。存在待确认问题时，先完成答疑附件与已有草稿，再发布标记 reviewed=true 的 questions.json 并结束本轮评审，等待产品回复。
-{design_instructions} 依据完整附件及 confirmedRequirements，提测摘要用于定位重点。已确认口径优先于旧版原型；有冲突主动列出，不自行猜测。设计前读取 coverage-review-instructions.md（选定用例执行批次无此文件，无需重新设计）。
+{design_instructions} 依据完整附件及 confirmedRequirements，提测摘要用于定位重点。已确认口径优先于旧版原型；有冲突主动列出，不自行猜测。设计前读取 coverage-review-instructions.md（选定用例执行批次无此文件，无需重新设计）。先检查 artifacts/requirement_analysis.json：同版本已存在时沿用全部规则编号、测试方法和条件，只补充缺失覆盖；首次设计先完成需求分析和测试设计方法推导，再编写用例。
 用例设计源文件为 projects/{project}/cases/test_cases.json，按工作流原生中文字段保存本批用例，备注以【冒烟】开头的为冒烟子集。若目录内已有本单用例，沿用现有编号、步骤与冒烟标记，核对本次范围再执行。设计阶段保存该文件，即使后续执行因账号或环境缺失而阻塞，保留已经设计的用例。需求依据不足时记录原因，禁止编造用例或实测数据。
 将本轮真实进度及时记在 projects/{project}/workflow_state.json（project_id 为 {project}，各阶段放在 status 对象）。进入阶段时只将该阶段设为 in_progress，遇阻标 blocked；保留其他阶段状态，正常工作流按原阶段门校验成功后标 done。仅生成用例的批次展示到 case_review；仅执行选定用例的独立批次只记录 execution、report，两项初始 pending，按本批实际执行与结果整理更新。不提前标记完成。
 执行截图默认仅未通过/阻塞的页面用例留存关键图片并标红框；通过用例不保存图片，改保留实际结果、文本观察及必要业务回查证据。执行结果evidence可引用独立脱敏日志/回查JSON，不可仅引用执行结果文件本身。接口用例保留pytest及请求响应，不为接口响应截图。站点不可达等无法截图时记录具体原因。
 正式报告的环境范围逐行列出本单各终端、环境入口和实际执行情况；账号用索引、角色和组织标识，不输出密码。某端因设备条件未执行不能记为通过。跨端证据关联同一业务ID。
 发现业务缺陷时按工作流写入 projects/{project}/artifacts/defects.json（bugs 数组），用例编号对应本单。复现步骤从环境入口、适用账号及角色写起，包含操作输入、业务记录定位和结果核对位置。生成的缺陷 Excel 命名为 defects.xlsx 放在同目录。没有发现缺陷时无需生成空工作簿。待确认项保留原状态。"""
     if job.get("smokeDesign"):
-        inputs += "\n本平台分两批设计，本批只编写并两轮评审可自动化的核心正向冒烟用例，并纳入明确选中的回归套件。按平台 coverage-review-instructions.md 提交本批覆盖证据，其他场景和全量历史覆盖在冒烟结果回传后补充。Skill 中要求先完成全量设计的步骤由平台延后。"
+        inputs += "\n本平台分两批设计。本批先完成并冻结全量需求分析和测试设计方法推导，再只编写并两轮评审可自动化的核心正向冒烟用例，并纳入明确选中的回归套件。按平台 coverage-review-instructions.md 提交本批覆盖证据；其他场景在 requirement_analysis.json 中保持已推导状态，待冒烟结果回传后补全。"
     if job.get("designSupplement"):
-        inputs += "\n本批在冒烟已执行后补齐全量用例。以本单已有用例 JSON 和原需求为依据，保留已有用例的编号、步骤、预期和冒烟标记，补足其余场景。完成全量覆盖、历史影响和两轮评审，导出全量 Excel。必要的新增疑问走需求答疑。只生成用例，不执行任何业务。"
+        inputs += "\n本批在冒烟已执行后补齐全量用例。以本单已有 requirement_analysis.json、用例 JSON 和原需求为依据，保留规则编号、测试方法、已有用例编号、步骤、预期和冒烟标记，为尚未映射的方法条件补齐用例与 method_coverage。完成全量覆盖、历史影响和两轮评审，导出全量 Excel。必要的新增疑问走需求答疑。只生成用例，不执行任何业务。"
     inputs += '\n阶段内有明确清单时，在 workflow_state.json 的 stage_progress 中按阶段键回传实际完成量，如 {"case_review":{"completed":3,"total":12,"unit":"条"}}。单位可用项、节、条、份或个，按实际工作更新；总量未知时省略，勿估算。'
     inputs += """\n逐条回传实际执行进度。在当前 execution_manifest.json 所在目录维护 case_progress.json，使用清单中的 project_id、run_id，started 数组累计已实际开始操作的用例编号。每条开始时立即更新，尚未操作的编号不要加入。每得到一条结论，就原子更新同目录 execution_result.json，保留已有行并带上 project_id、run_id、cases。逐条使用 case_id、status、actual_result、expected_result、evidence；接口需 pytest_nodeid 和 JUnit，阻塞写 reason。证据路径相对批次目录。不要等整批执行或报告生成结束再回传。"""
     task = job.get("caseTask")
@@ -700,6 +710,7 @@ class Runner:
         artifacts = previous / "projects" / project / "artifacts"
         contract = read_json(previous, artifacts / "coverage_contract.json")
         audit = read_json(previous, artifacts / "coverage_audit.json")
+        analysis = read_json(previous, artifacts / "requirement_analysis.json")
         if not contract or not audit or audit.get("cases_sha256") != coverage_audit.design_digest(saved):
             return None
         if set(contract.get("reply_ids", [])) != set(reply_ids):
@@ -728,12 +739,12 @@ class Runner:
         if requirement_qa.review_basis(redact.fields(questions)) != requirement_qa.review_basis(published):
             return None
         try:
-            coverage_audit.validate(contract, audit, saved, previous)
+            coverage_audit.validate(contract, audit, saved, previous, analysis)
             if contract.get("independent_review"):
                 verdict = read_json(previous, artifacts / "independent_review.json")
                 if not isinstance(verdict, dict) or verdict.get("mode") not in (None, "full"):
                     return None
-                if coverage_audit.independent_gaps(contract, saved, verdict):
+                if coverage_audit.independent_gaps(contract, saved, verdict, analysis):
                     return None
         except (ValueError, OSError):
             return None
@@ -857,7 +868,8 @@ class Runner:
             gaps_path = folder / "independent_review-gaps.json"
             gaps_path.unlink(missing_ok=True)
             audit = read_json(root, folder / "coverage_audit.json")
-            coverage_audit.validate(contract, audit, rows, root)
+            analysis = read_json(root, folder / "requirement_analysis.json")
+            coverage_audit.validate(contract, audit, rows, root, analysis)
             if read_json(root, folder / "coverage_contract.json") != contract:
                 raise ValueError("需求覆盖清单与本轮冻结版本不一致，请重新评审")
             signature = coverage_audit.digest([audit, rows])
@@ -870,14 +882,18 @@ class Runner:
                 baseline_path = folder / "independent_review-baseline.json"
                 baseline_path.write_text(json.dumps(baseline, ensure_ascii=False, indent=2), encoding="utf-8")
                 input_path = folder / "independent_review-delta-input.json"
+                analysis_rules = [
+                    rule for rule in (analysis or {}).get("rules", [])
+                    if isinstance(rule, dict) and set(rule.get("unit_ids", [])) & set(focus)
+                ]
                 input_path.write_text(
-                    json.dumps({**delta, "affected_unit_ids": focus}, ensure_ascii=False, indent=2),
+                    json.dumps({**delta, "affected_unit_ids": focus, "analysis_rules": analysis_rules}, ensure_ascii=False, indent=2),
                     encoding="utf-8",
                 )
                 delta_path = folder / "independent_review-delta.json"
                 prompt = f"""增量独立复核 projects/{project}，只检查本次受影响的需求章节，不重复全量复核。
-先读取 artifacts/independent_review-delta-input.json、artifacts/independent_review-baseline.json、artifacts/coverage_contract.json、artifacts/coverage_audit.json、原始资料和已确认答复，再核对 cases/test_cases.json 中本次新增、修改、移除及关联用例的步骤与真实预期。不得执行业务或修改已有材料。
-只写 projects/{project}/artifacts/independent_review-delta.json，包含 mode="incremental"、base_cases_sha256、contract_sha256、cases_sha256（使用 qa_coverage.digest 与 design_digest）和 checks 数组。checks 只对 delta-input.json 中 affected_unit_ids 的每个 id 恰好返回一项，包含 id、status、case_ids 和 reason；未受影响章节不要重写。覆盖充分写 covered，遗漏或证据不足写 gap 并说明需补的场景，已获批准的排除写 excluded。"""
+先读取 artifacts/independent_review-delta-input.json、artifacts/independent_review-baseline.json、artifacts/coverage_contract.json、artifacts/requirement_analysis.json、artifacts/coverage_audit.json、原始资料和已确认答复，再核对 cases/test_cases.json 中本次新增、修改、移除及关联用例的步骤与真实预期。独立按受影响规则复算适用测试方法和条件。不得执行业务或修改已有材料。
+只写 projects/{project}/artifacts/independent_review-delta.json，包含 mode="incremental"、base_cases_sha256、contract_sha256、cases_sha256（使用 qa_coverage.digest 与 design_digest）、checks 数组和 method_reviews 数组。checks 只对 delta-input.json 中 affected_unit_ids 的每个 id 恰好返回一项，包含 id、status、case_ids 和 reason；未受影响章节不要重写。method_reviews 对受影响规则使用的每个方法恰好一项，包含 rule_id、method、status（confirmed/gap）和 reason。覆盖充分写 covered/confirmed，遗漏或证据不足写 gap 并说明缺少的条件或场景，已获批准的排除写 excluded。"""
                 output_error = None
                 for attempt in range(2):
                     delta_path.unlink(missing_ok=True)
@@ -890,7 +906,7 @@ class Runner:
                         raise ValueError("增量独立复核期间用例或覆盖关系发生变化")
                     try:
                         return coverage_audit.merge_incremental_review(
-                            contract, rows, baseline, read_json(root, delta_path), focus
+                            contract, rows, baseline, read_json(root, delta_path), focus, analysis
                         )
                     except ValueError as exc:
                         if "增量独立复核发现遗漏" in str(exc):
@@ -904,8 +920,9 @@ class Runner:
             verdict = folder / "independent_review.json"
             label = "冻结前全量复核" if final else "独立复核"
             suffix = "（冻结前全量复核）" if final else ""
-            prompt = f"""独立复核 projects/{project} 的全量测试设计{suffix}。先按 artifacts/coverage_contract.json 的来源逐章读取原始资料和已确认答复，独立列出边界、权限、异常、状态、恢复场景，再核对 cases/test_cases.json 中的步骤与真实预期。不得执行业务或修改已有材料。
-只写 projects/{project}/artifacts/independent_review.json，包含 mode="full"、contract_sha256、cases_sha256（使用 qa_coverage.digest 与 design_digest）和 checks 数组。每个 contract.units 的 id 恰好一项，包含 id、status、case_ids 和 reason（原文依据及核验结论）。覆盖充分写 covered，遗漏或证据不足写 gap 并说明需补的场景，已获批准的排除写 excluded。"""
+            prompt = f"""独立复核 projects/{project} 的全量测试设计{suffix}。先按 artifacts/coverage_contract.json 的来源逐章读取原始资料和已确认答复，再读取 artifacts/requirement_analysis.json。独立判断每项规则应使用的等价类、边界值、判定表、流程图、状态迁移、场景法或权限矩阵，并重新推导条件。不得执行业务或修改已有材料。
+只写 projects/{project}/artifacts/independent_review.json，包含 mode="full"、contract_sha256、cases_sha256（使用 qa_coverage.digest 与 design_digest）、checks 数组和 method_reviews 数组。每个 contract.units 的 id 恰好一项，包含 id、status、case_ids 和 reason（原文依据及核验结论）。覆盖充分写 covered，遗漏或证据不足写 gap 并说明需补的场景，已获批准的排除写 excluded。
+method_reviews 必须恰好覆盖 requirement_analysis.json 中每条规则使用的每个方法，每项含 rule_id、method、status（confirmed 或 gap）和 reason。发现原分析遗漏规则、选错方法、缺少等价类、边界、判定表规则列、流程分支或场景时写 gap；提示文案按需求选择的语义一致或固定文案方式核对其实际含义。"""
             output_error = None
             for attempt in range(2):
                 verdict.unlink(missing_ok=True)
@@ -922,7 +939,7 @@ class Runner:
                     output_error = IndependentReviewOutputError(f"{label}未产出有效结果")
                 else:
                     try:
-                        gaps = coverage_audit.independent_gaps(contract, rows, verdict_document)
+                        gaps = coverage_audit.independent_gaps(contract, rows, verdict_document, analysis)
                     except (TypeError, ValueError, KeyError) as exc:
                         output_error = IndependentReviewOutputError(f"{label}结果无效：{exc}")
                     else:
@@ -951,6 +968,7 @@ class Runner:
                 return
             review_id = validate_review_file()
             audit = read_json(root, root / "projects" / project / "artifacts" / "coverage_audit.json")
+            analysis = read_json(root, root / "projects" / project / "artifacts" / "requirement_analysis.json")
             if (
                 require_independent
                 and contract.get("independent_review")
@@ -962,7 +980,7 @@ class Runner:
                 actual = {row["用例编号"]:quality.signature(row) for row in rows}
                 if any(actual.get(code)!=signature for code,signature in protected.items()):
                     raise ValueError("续跑须保留已评审的用例定义，请按本次版本重新核对覆盖关系")
-            coverage_audit.validate(contract, audit, rows, root)
+            coverage_audit.validate(contract, audit, rows, root, analysis)
             if contract.get("impact_context") is not None and not partial_design:
                 document = root / "projects" / project / "artifacts/impact_analysis.md"
                 if not document.is_file() or not document.read_text(encoding="utf-8").strip():
@@ -973,7 +991,7 @@ class Runner:
                 with quality.transaction(self.store, True) as db:
                     if not db.execute(f"SELECT 1 FROM {table} WHERE id=? AND lease=?", (ident, lease)).fetchone():
                         raise ValueError("本批任务已停止")
-                    quality.capture_coverage(db, job["id"], contract, redact.fields(audit))
+                    quality.capture_coverage(db, job["id"], contract, redact.fields(audit), analysis)
                     matrix = read_json(root, root / "projects" / project / "artifacts/coverage_matrix.json")
                     if matrix:
                         ticket_functions.capture_matrix(db, job["id"], matrix)
@@ -1002,6 +1020,7 @@ class Runner:
                     raise
                 reviewed_hash = None
                 folder = root / "projects" / project / "artifacts"
+                analysis = read_json(root, folder / "requirement_analysis.json")
                 previous_rows = rows
                 previous_audit = read_json(root, folder / "coverage_audit.json")
                 baseline = None
@@ -1009,7 +1028,7 @@ class Runner:
                     candidate = read_json(root, folder / "independent_review.json")
                     if isinstance(candidate, dict) and candidate.get("mode") in (None, "full"):
                         try:
-                            coverage_audit.independent_gaps(contract, previous_rows, candidate)
+                            coverage_audit.independent_gaps(contract, previous_rows, candidate, analysis)
                             baseline = candidate
                         except (TypeError, ValueError, KeyError):
                             baseline = None
@@ -1038,8 +1057,8 @@ class Runner:
                 repair_prompt = f"""上一轮用例评审未通过，平台自动发起第 1 轮（也是唯一一轮）用例补充。
 评审未通过原因：
 {failure_details}
-请先读取 submission.json、原始需求与原型资料、artifacts/questions.json、现有 cases/test_cases.json、artifacts/coverage_audit.json、artifacts/independent_review.json（如有）、artifacts/independent_review-gaps.json（如有）和影响分析文件。
-只针对失败原因中的覆盖缺口或校验错误补充、修订用例及覆盖映射：保留已有有效用例的编号、步骤和断言，不重复添加已覆盖场景，不删除无关覆盖，不编造需求；发现新的未明确需求仍写入 questions.json 并阻塞，不执行任何业务测试。
+请先读取 submission.json、原始需求与原型资料、artifacts/questions.json、现有 cases/test_cases.json、artifacts/requirement_analysis.json、artifacts/coverage_audit.json、artifacts/independent_review.json（如有）、artifacts/independent_review-gaps.json（如有）和影响分析文件。
+只针对失败原因中的覆盖缺口或校验错误补充、修订需求分析、测试方法条件或用例覆盖映射：保留已有有效规则编号、方法、用例编号、步骤和断言，不重复添加已覆盖场景，不删除无关覆盖，不编造需求；发现新的未明确需求仍写入 questions.json 并阻塞，不执行任何业务测试。修改 requirement_analysis.json 后同步 analysis_sha256；每个方法条件必须在 method_coverage 关联到实际用例断言。
 完成后同步更新 coverage_audit.json、必要的 impact_analysis.json/md 和用例 Excel，并使用 qa_coverage 自检。"""
                 try:
                     await invoke(repair_prompt, review_only=True, log_prefix="review-repair-1", phase_label="用例评审自动补充")
@@ -1060,6 +1079,7 @@ class Runner:
                         refreshed = pack["cases"]
                     reviewed_hash = None
                     review_stage = ""
+                    analysis = read_json(root, folder / "requirement_analysis.json")
                     if contract and contract.get("independent_review"):
                         delta = None
                         if baseline is not None:
@@ -1070,6 +1090,7 @@ class Runner:
                                 previous_audit,
                                 read_json(root, folder / "coverage_audit.json"),
                                 baseline,
+                                analysis,
                             )
                         if delta and delta.get("affected_unit_ids"):
                             review_stage = "增量复核"
@@ -1926,10 +1947,10 @@ class Runner:
                 )
                 guidance = COVERAGE_INSTRUCTIONS
                 if smoke_design_phase:
-                    guidance = """首批只设计可自动执行的核心正向冒烟用例与明确选入的回归套件。阅读全部来源，识别核心链路并进行需求答疑。
-提交 coverage_audit.json，包含 contract_sha256、cases_sha256、smoke、reviews、unresolved_gaps。使用 qa_coverage.py 计算哈希。
+                    guidance = """首批先完成并冻结全量需求分析与测试设计方法推导，再设计可自动执行的核心正向冒烟用例与明确选入的回归套件。阅读全部来源，识别每条规则、字段、权限和流程，再进行需求答疑。
+本批 requirement_analysis.json 必须覆盖完整原始需求，保存每条规则及其方法条件，供冒烟通过后的全量补充复用。提交 coverage_audit.json，包含 contract_sha256、analysis_sha256、cases_sha256、smoke、reviews、unresolved_gaps。使用 qa_coverage.py 计算哈希。
 smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoint、readback，覆盖全部冒烟编号。先逐条检查用例，再按原始需求复核核心链路，两轮 reviews 都标明 round、source_based=true、notes。核心执行条件明确后 unresolved_gaps 为空。
-完整的 units、baseline、影响分析以及其他场景留给下一批。不要把延后设计的范围标记为排除。"""
+本批不提交全量 units 和 method_coverage，其他场景留给下一批。不要把延后设计的范围标记为排除。""" + DESIGN_METHOD_INSTRUCTIONS
                 if contract.get("original_review"):
                     guidance += ORIGINAL_REVIEW_INSTRUCTIONS
                 (root / "coverage-review-instructions.md").write_text(guidance, encoding="utf-8")

@@ -1,7 +1,7 @@
 import json
 from hashlib import sha256
 from pathlib import Path
-from backend.coverage_audit import digest, design_digest, AXES
+from backend.coverage_audit import digest, design_digest, AXES, analysis_digest
 
 def write(root, project, rows=None, replacement_excerpt=None):
     root=Path(root);project_path=root/'projects'/project
@@ -12,7 +12,16 @@ def write(root, project, rows=None, replacement_excerpt=None):
     (project_path/'cases/test_cases.json').write_text(json.dumps({'project_id':project,'cases':rows}))
     links=[dict(case_id=rows[0]['用例编号'],assertion=rows[0]['预期结果'][0])]
     dims={a:dict(not_applicable_reason='夹具无此业务维度') for a in AXES}
-    audit=dict(contract_sha256=digest(contract),cases_sha256=design_digest(rows),units=[dict(id=u['id'],points=[dict(rule='夹具规则',assertions=links,dimensions=dims)]) for u in contract['units']],baseline=[dict(id=i,assertions=links) for i in contract['baseline_ids']],reviews=[dict(round=n,source_based=True,notes='夹具原文复核') for n in (1,2)],unresolved_gaps=[])
+    rules=[]
+    points=[]
+    for index,u in enumerate(contract['units'],1):
+        rule_id=f'R{index:03d}'
+        item_id=f'{rule_id}-S1'
+        rules.append(dict(id=rule_id,unit_ids=[u['id']],statement='夹具规则',categories=['ui'],methods=[dict(name='scenario',items=[dict(id=item_id,condition='夹具完整场景',expected=rows[0]['预期结果'][0])])]))
+        points.append(dict(id=u['id'],points=[dict(rule='夹具规则',analysis_rule_ids=[rule_id],assertions=links,dimensions=dims,method_coverage=[dict(rule_id=rule_id,method='scenario',item_id=item_id,case_id=rows[0]['用例编号'])])]))
+    analysis=dict(schema_version=2,contract_sha256=analysis_digest(contract),rules=rules)
+    (project_path/'artifacts/requirement_analysis.json').write_text(json.dumps(analysis,ensure_ascii=False))
+    audit=dict(contract_sha256=digest(contract),analysis_sha256=digest(analysis),cases_sha256=design_digest(rows),units=points,baseline=[dict(id=i,assertions=links) for i in contract['baseline_ids']],reviews=[dict(round=n,source_based=True,notes='夹具原文复核') for n in (1,2)],unresolved_gaps=[])
     audit['smoke']=[dict(core_function='核心功能',source_unit_ids=[contract['units'][0]['id']],case_ids=[r['用例编号'] for r in rows if r.get('备注','').startswith('【冒烟】')],business_endpoint='保存结果',readback='独立回查')]
     if replacement_excerpt:
         source, = contract['original_review']['attachments']
@@ -32,6 +41,25 @@ def write(root, project, rows=None, replacement_excerpt=None):
                       history_review=[],excluded_environments=[],unresolved_gaps=[])
         (project_path/"artifacts/impact_analysis.json").write_text(json.dumps(report))
         (project_path/"artifacts/impact_analysis.md").write_text("已核对夹具环境")
+
+
+def method_reviews(analysis, *, status="confirmed", reason="已独立复核测试设计方法"):
+    return [
+        {"rule_id": rule["id"], "method": method["name"], "status": status, "reason": reason}
+        for rule in analysis.get("rules", [])
+        for method in rule.get("methods", [])
+    ]
+
+
+def method_coverage(rules, case_ids):
+    return [
+        {"rule_id": rule["id"], "method": method["name"],
+         "item_id": item["id"], "case_id": code}
+        for rule in rules
+        for method in rule.get("methods", [])
+        for item in method.get("items", [])
+        for code in case_ids
+    ]
 
 
 def product_scope(store, project, target):

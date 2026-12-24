@@ -57,6 +57,7 @@ def setup(db) -> None:
           verdict_sha256 TEXT NOT NULL,
           matrix_sha256 TEXT NOT NULL DEFAULT '',
           impact_sha256 TEXT NOT NULL DEFAULT '',
+          analysis_sha256 TEXT NOT NULL DEFAULT '',
           created INTEGER NOT NULL,
           UNIQUE(ticket,version)
         );
@@ -67,6 +68,9 @@ def setup(db) -> None:
         );
         """
     )
+    columns = {row[1] for row in db.execute("PRAGMA table_info(qa_review_baselines)")}
+    if "analysis_sha256" not in columns:
+        db.execute("ALTER TABLE qa_review_baselines ADD COLUMN analysis_sha256 TEXT NOT NULL DEFAULT ''")
 
 
 def _artifact_paths(root: Path, project: str) -> dict[str, Path]:
@@ -75,6 +79,7 @@ def _artifact_paths(root: Path, project: str) -> dict[str, Path]:
     return {
         "cases": base / "cases" / "test_cases.json",
         "contract": artifacts / "coverage_contract.json",
+        "analysis": artifacts / "requirement_analysis.json",
         "audit": artifacts / "coverage_audit.json",
         "verdict": artifacts / "independent_review.json",
         "matrix": artifacts / "coverage_matrix.json",
@@ -90,6 +95,7 @@ def _load_root(root: Path, project: str) -> dict:
     if not isinstance(rows, list):
         raise ValueError("评审基线缺少用例清单")
     contract = _read(paths["contract"])
+    analysis = _read(paths["analysis"]) if paths["analysis"].is_file() else None
     audit = _read(paths["audit"])
     verdict = _read(paths["verdict"])
     matrix = _read(paths["matrix"]) if paths["matrix"].is_file() else {"project_id": project, "matrix": []}
@@ -97,6 +103,7 @@ def _load_root(root: Path, project: str) -> dict:
     return {
         "rows": rows,
         "contract": contract,
+        "analysis": analysis,
         "audit": audit,
         "verdict": verdict,
         "matrix": matrix,
@@ -109,12 +116,13 @@ def _validate_docs(docs: dict, root: Path, contract: dict | None = None) -> None
     contract = docs["contract"] if contract is None else contract
     rows = docs["rows"]
     audit = docs["audit"]
-    coverage_audit.validate(contract, audit, rows, root)
+    analysis = docs.get("analysis")
+    coverage_audit.validate(contract, audit, rows, root, analysis)
     if contract.get("independent_review"):
         verdict = docs.get("verdict")
         if not isinstance(verdict, dict) or verdict.get("mode") not in (None, "full", "incremental-merged"):
             raise ValueError("已通过的评审缺少可复用的独立复核结论")
-        gaps = coverage_audit.independent_gaps(contract, rows, verdict)
+        gaps = coverage_audit.independent_gaps(contract, rows, verdict, analysis)
         if gaps:
             raise ValueError("已通过的评审仍存在独立复核缺口")
     if contract.get("impact_context") is not None and contract.get("design_scope") != "smoke":
@@ -144,6 +152,8 @@ def _write_materialized(store, directory: Path, project: str, docs: dict, source
     (directory / "projects" / project / "cases").mkdir(parents=True, exist_ok=True)
     _copy_sources(source_root, directory, docs["contract"])
     _write(artifacts / "coverage_contract.json", docs["contract"])
+    if isinstance(docs.get("analysis"), dict):
+        _write(artifacts / "requirement_analysis.json", docs["analysis"])
     _write(artifacts / "coverage_audit.json", docs["audit"])
     _write(artifacts / "independent_review.json", docs["verdict"])
     _write(artifacts / "coverage_matrix.json", docs["matrix"])
@@ -161,8 +171,8 @@ def _insert_baseline(store, db, tid: int, directory: str, project: str, docs: di
     baseline_id = db.execute(
         """INSERT INTO qa_review_baselines(
              ticket,version,parent,directory,contract_sha256,cases_sha256,audit_sha256,verdict_sha256,
-             matrix_sha256,impact_sha256,created)
-           VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+             matrix_sha256,impact_sha256,analysis_sha256,created)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             tid,
             version,
@@ -174,6 +184,7 @@ def _insert_baseline(store, db, tid: int, directory: str, project: str, docs: di
             _doc_digest(docs["verdict"]),
             _doc_digest(docs["matrix"]),
             _doc_digest(docs["impact"]) if isinstance(docs.get("impact"), dict) else "",
+            _doc_digest(docs["analysis"]) if isinstance(docs.get("analysis"), dict) else "",
             q.stamp(),
         ),
     ).lastrowid
@@ -247,6 +258,7 @@ def _load_baseline(store, record) -> dict:
         (_doc_digest(docs["verdict"]), record["verdict_sha256"], "独立复核"),
         (_doc_digest(docs["matrix"]), record["matrix_sha256"], "功能映射"),
         (_doc_digest(docs["impact"]) if isinstance(docs.get("impact"), dict) else "", record["impact_sha256"], "影响分析"),
+        (_doc_digest(docs["analysis"]) if isinstance(docs.get("analysis"), dict) else "", record["analysis_sha256"], "需求分析与测试设计"),
     ]
     for actual, expected, label in checks:
         if actual != expected:
@@ -593,6 +605,10 @@ def _assertions_for(value, scope_codes: set[str]) -> list[dict]:
 
 def _compact_point(point: dict, scope_codes: set[str]) -> dict:
     assertions = _assertions_for(point.get("assertions"), scope_codes)
+    method_coverage = [
+        item for item in point.get("method_coverage", [])
+        if isinstance(item, dict) and item.get("case_id") in scope_codes
+    ]
     scope_dimensions = {}
     unaffected_axes = []
     for axis, detail in (point.get("dimensions") or {}).items():
@@ -619,7 +635,9 @@ def _compact_point(point: dict, scope_codes: set[str]) -> dict:
     _assertion_case_ids(point, all_ids)
     return {
         "rule": point.get("rule", ""),
+        "analysisRuleIds": list(point.get("analysis_rule_ids", [])),
         "scopeAssertions": assertions,
+        "scopeMethodCoverage": method_coverage,
         "scopeDimensions": scope_dimensions,
         "axesWithUnaffectedCoverage": sorted(unaffected_axes),
         "hasUnaffectedAssertions": bool(all_ids - scope_codes),
@@ -659,6 +677,13 @@ def prepare_run(store, job: dict, root: Path) -> dict:
         ],
         "features": features,
     }
+    analysis_doc = docs.get("analysis")
+    if isinstance(analysis_doc, dict):
+        affected_units = set(unit_ids)
+        evidence["analysisRules"] = [
+            rule for rule in analysis_doc.get("rules", [])
+            if isinstance(rule, dict) and affected_units & set(rule.get("unit_ids", []))
+        ]
     allowed_rules: list[dict] = []
     original = docs["audit"].get("original_review")
     if isinstance(original, dict):
@@ -716,7 +741,7 @@ def prepare_run(store, job: dict, root: Path) -> dict:
 def primary_prompt(project: str) -> str:
     return f"""增量用例复核 projects/{project}。只复核本次修改和新增的用例及其影响范围。
 先读取 inputs/review-scope.json、inputs/scope-cases.json、inputs/scope-evidence.json。不要读取或改写全量用例、完整需求文档或其他功能点，也不要执行业务操作，不要修改 cases/test_cases.json。
-逐条核对 scope-cases.json 中当前用例与对应原始需求片段、已确认口径、基线覆盖断言和功能点。两轮均须基于资料，不能仅自查覆盖矩阵。
+逐条核对 scope-cases.json 中当前用例与对应原始需求片段、已确认口径、基线覆盖断言、测试设计方法和功能点。根据规则重新检查等价类、边界、判定表、流程分支或权限场景是否仍被本次用例完整覆盖。两轮均须基于资料，不能仅自查覆盖矩阵。
 只写 projects/{project}/artifacts/incremental_review.json，格式如下：
 {{
   "mode": "incremental",
@@ -724,7 +749,7 @@ def primary_prompt(project: str) -> str:
   "contract_sha256": "<review-scope.json 的 contract_sha256>",
   "base_cases_sha256": "<review-scope.json 的 base_cases_sha256>",
   "cases_sha256": "<review-scope.json 的 cases_sha256>",
-  "unit_patches": [每项含 id 和 points 增量补丁；必须恰好覆盖 affected_unit_ids。每个 point 含 rule、assertions（仅当前范围用例的新断言）和 dimensions（仅当前范围用例在受影响维度的断言，无覆盖可写 not_applicable_reason）。平台会移除基线中本次用例的旧断言并保留其他用例断言后合并。],
+  "unit_patches": [每项含 id 和 points 增量补丁；必须恰好覆盖 affected_unit_ids。每个 point 含 rule、analysis_rule_ids、assertions（仅当前范围用例的新断言）、method_coverage（仅当前范围用例，每项含 rule_id、method、item_id、case_id，必须引用 scope-evidence.json 的 analysisRules 中已有方法条件）和 dimensions（仅当前范围用例在受影响维度的断言，无覆盖可写 not_applicable_reason）。平台会移除基线中本次用例的旧断言、方法映射并保留其他用例后合并。],
   "original_review_rules": [仅替换 allowed_original_rules 中确有需要修改的规则，每项含 path 和 rule（保持 locator、excerpt，更新 assertions/dimensions/status/reason）],
   "baseline_assertions": [仅替换 allowed_baseline_ids 中确有需要修改的历史基线断言，每项含 id、assertions],
   "smoke": [当前 scope 内【冒烟】用例的完整核心功能映射，字段含 core_function、source_unit_ids、case_ids、business_endpoint、readback；没有 scope 冒烟用例时为空数组],
@@ -783,6 +808,10 @@ def _merge_unit_patch(unit: dict, patch: dict, scope_codes: set[str]) -> dict:
             item for item in point.get("assertions", [])
             if not (isinstance(item, dict) and item.get("case_id") in scope_codes)
         ]
+        point["method_coverage"] = [
+            item for item in point.get("method_coverage", [])
+            if not (isinstance(item, dict) and item.get("case_id") in scope_codes)
+        ]
         dimensions = point.get("dimensions") or {}
         for axis in list(dimensions):
             detail = dimensions[axis]
@@ -809,6 +838,13 @@ def _merge_unit_patch(unit: dict, patch: dict, scope_codes: set[str]) -> dict:
         if not isinstance(incoming, dict) or str(incoming.get("rule", "")) not in by_rule:
             raise ValueError("增量复核包含基线中不存在的验收规则")
         point = by_rule[str(incoming["rule"])]
+        incoming_rule_ids = incoming.get("analysis_rule_ids")
+        if incoming_rule_ids is not None:
+            if not isinstance(incoming_rule_ids, list) or not all(isinstance(item, str) for item in incoming_rule_ids):
+                raise ValueError("增量需求规则编号格式无效")
+            point["analysis_rule_ids"] = list(dict.fromkeys([
+                *point.get("analysis_rule_ids", []), *incoming_rule_ids,
+            ]))
         new_assertions = incoming.get("assertions")
         if not isinstance(new_assertions, list):
             raise ValueError("增量复核断言格式无效")
@@ -816,6 +852,15 @@ def _merge_unit_patch(unit: dict, patch: dict, scope_codes: set[str]) -> dict:
             if not isinstance(item, dict) or item.get("case_id") not in scope_codes:
                 raise ValueError("增量复核断言超出本次用例范围")
         point.setdefault("assertions", []).extend(new_assertions)
+        incoming_coverage = incoming.get("method_coverage")
+        if incoming_coverage is None:
+            incoming_coverage = []
+        if not isinstance(incoming_coverage, list):
+            raise ValueError("增量方法覆盖映射格式无效")
+        for item in incoming_coverage:
+            if not isinstance(item, dict) or item.get("case_id") not in scope_codes:
+                raise ValueError("增量方法覆盖映射超出本次用例范围")
+            point.setdefault("method_coverage", []).append(item)
         patch_dimensions = incoming.get("dimensions") or {}
         if not isinstance(patch_dimensions, dict):
             raise ValueError("增量复核维度格式无效")
@@ -925,25 +970,36 @@ def apply_primary(context: dict, output, root: Path) -> dict:
 
 
 def _validate_merged(context: dict, audit: dict) -> None:
-    coverage_audit.validate(context["docs"]["contract"], audit, context["current_rows"], context["docs"]["directory"])
+    coverage_audit.validate(
+        context["docs"]["contract"], audit, context["current_rows"],
+        context["docs"]["directory"], context["docs"].get("analysis"),
+    )
 
 
 def independent_prompt(project: str) -> str:
     return f"""增量独立复核 projects/{project}，只检查本次冻结的受影响需求章节，不重复全量复核，也不得修改用例或覆盖文件。
 先读取 inputs/review-scope.json、inputs/scope-cases.json、inputs/incremental-independent.json。不要读取完整需求文档、全部用例或其他功能点，不得执行业务操作或修改已有材料。
+输入中的 analysis_rules 是本次受影响规则及方法推导。独立按原始资料重新检查等价类、边界、判定表规则列、流程分支、状态迁移或权限场景，不只核对已有映射。
 只写 projects/{project}/artifacts/incremental_independent.json，包含：
-{{"mode":"incremental","base_cases_sha256":"<inputs/incremental-independent.json 的 base_cases_sha256>","contract_sha256":"<contract_sha256>","cases_sha256":"<cases_sha256>","checks":[{{"id":"<每个 affected_unit_ids 恰好一项>","status":"covered|gap","case_ids":["当前用例编号"],"reason":"原文依据及增量核验结论"}}]}}
-未受影响章节沿用基线，不要输出。存在遗漏时 status 写 gap 并在 reason 说明缺少的场景。"""
+{{"mode":"incremental","base_cases_sha256":"<inputs/incremental-independent.json 的 base_cases_sha256>","contract_sha256":"<contract_sha256>","cases_sha256":"<cases_sha256>","checks":[{{"id":"<每个 affected_unit_ids 恰好一项>","status":"covered|gap","case_ids":["当前用例编号"],"reason":"原文依据及增量核验结论"}}],"method_reviews":[{{"rule_id":"<analysis_rules 的规则编号>","method":"<该方法名>","status":"confirmed|gap","reason":"独立推导依据"}}]}}
+method_reviews 必须恰好覆盖 analysis_rules 中每条规则使用的每个方法。未受影响章节沿用基线，不要输出。存在遗漏时 status 写 gap 并在 reason 说明缺少的条件或场景。"""
 
 
 def prepare_independent(context: dict, merged_audit: dict) -> None:
     scope = context["scope"]
     units = {item["id"]: item for item in merged_audit.get("units", []) if isinstance(item, dict)}
+    affected = set(context["unit_ids"])
+    analysis = context["docs"].get("analysis")
+    rules = [
+        rule for rule in (analysis or {}).get("rules", [])
+        if isinstance(rule, dict) and affected & set(rule.get("unit_ids", []))
+    ]
     _write(context["root"] / "inputs/incremental-independent.json", {
         "ticket": context["job"]["id"], "project": context["project"],
         "contract_sha256": scope["contractSha256"], "base_cases_sha256": scope["baseCasesSha256"],
         "cases_sha256": scope["casesSha256"], "affected_unit_ids": context["unit_ids"],
         "units": [units[unit_id] for unit_id in context["unit_ids"] if unit_id in units],
+        "analysis_rules": rules,
     })
 
 
@@ -954,7 +1010,8 @@ def apply_independent(context: dict, output) -> dict:
     baseline = context["docs"]["verdict"]
     try:
         verdict = coverage_audit.merge_incremental_review(
-            context["docs"]["contract"], context["current_rows"], baseline, output, context["unit_ids"]
+            context["docs"]["contract"], context["current_rows"], baseline, output,
+            context["unit_ids"], context["docs"].get("analysis"),
         )
     except (ValueError, TypeError, KeyError) as exc:
         raise ValueError(str(exc)) from exc
@@ -1004,7 +1061,8 @@ def commit_success(store, job: dict, lease: str, root: Path, context: dict, merg
     matrix = _updated_matrix(context)
     impact_doc, impact_md = _updated_impact(context)
     docs = {
-        "rows": context["current_rows"], "contract": contract, "audit": merged_audit,
+        "rows": context["current_rows"], "contract": contract,
+        "analysis": context["docs"].get("analysis"), "audit": merged_audit,
         "verdict": merged_verdict, "matrix": matrix, "impact": impact_doc, "impact_md": impact_md,
     }
     relative = f"qa-{tid}/v{scope['baselineVersion'] + 1}-{uuid4().hex[:8]}"
@@ -1056,7 +1114,7 @@ def commit_success(store, job: dict, lease: str, root: Path, context: dict, merg
             # The matrix is validated and merged before capture; manual links remain owned by the UI.
             from . import ticket_functions
             ticket_functions.capture_matrix(db, tid, matrix)
-            q.capture_coverage(db, tid, contract, merged_audit)
+            q.capture_coverage(db, tid, contract, merged_audit, docs.get("analysis"))
             db.execute("UPDATE qa_review_context SET checkpoint=? WHERE ticket=?", (root.name, tid))
             review_preflight.wait_for_start(db, tid, root.name, scope.get("reviewBatch"))
             return state["baseline"]
