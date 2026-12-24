@@ -72,6 +72,7 @@
 .case-utility:hover, .case-utility[aria-expanded=true], .case-title-button:hover { color: var(--accent); }
 .case-list-tools { padding-block: 14px; gap: 10px; }
 .case-list-tools .search { width: min(260px, 100%); }
+.case-list-tools .block-reason-search { width: min(220px, 100%); }
 .case-select {
   display: inline-flex;
   align-items: center;

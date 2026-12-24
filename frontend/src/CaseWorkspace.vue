@@ -48,6 +48,7 @@ const filter = ref<"all" | "smoke">("all"),
   selectedFeatureIds = ref<string[]>([]),
   page = ref(1);
 const query = ref("");
+const blockReasonQuery = ref("");
 const resultFilter = ref("");
 const prioritySort = ref<PriorityOrder>("default");
 const detailId = ref("");
@@ -205,6 +206,38 @@ function statusOf(c: Case) {
   return liveRows.value.get(c.id)?.status ?? caseResult(c);
 }
 function manuallyPassed(c: Case) { return !liveRows.value.has(c.id) && Boolean(c.manualPass?.length); }
+function caseBlockDetails(c: Case) {
+  if (manuallyPassed(c) || !["阻塞", "已阻塞"].includes(statusOf(c))) return undefined;
+  const live = liveRows.value.get(c.id);
+  const preconditions = show(c.definition["前置条件"]);
+  if (!live && c.preparation?.state === "blocked") {
+    const raw = c.preparation.reason || "";
+    return { block: explainBlockReason(raw, preconditions), raw };
+  }
+  const outcome = live ?? c.outcome;
+  if (!outcome) return undefined;
+  const detail = caseOutcomeDetails(outcome, preconditions);
+  if (!detail.block) return undefined;
+  return {
+    block: detail.block,
+    raw: [outcome.reason, outcome.actual_result]
+      .filter((value): value is string => typeof value === "string")
+      .join("\n"),
+  };
+}
+function blockReasonText(c: Case) {
+  const details = caseBlockDetails(c);
+  if (!details) return "";
+  return [details.block.summary, details.block.next, details.block.original, details.raw]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+}
+function matchesBlockReason(c: Case, terms: string[]) {
+  if (!terms.length) return true;
+  const text = blockReasonText(c);
+  return Boolean(text) && terms.every((term) => text.includes(term));
+}
 function directManualPass(c: Case) { return manuallyPassed(c) && c.manualPass!.some(decision => !decision.issue); }
 function manualAction(c: Case) {
   return directManualPass(c) ? "撤销人工通过" : canManuallyPass(c) ? "人工通过" : "";
@@ -307,11 +340,13 @@ const resultOptions = computed(() => {
 });
 const filtered = computed(() => {
   const term = query.value.trim().toLowerCase();
+  const blockTerms = blockReasonQuery.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const rows = (book.value?.cases ?? []).filter(c =>
     (filter.value === "all" || c.smoke) &&
     (!featureFilterActive.value || selectedFeatureCaseIds.value.has(c.id)) &&
     (!resultFilter.value || (resultFilter.value === "人工放行" ? accepted(c)
       : resultFilter.value === "手动通过" ? manuallyPassed(c) : statusOf(c) === resultFilter.value)) &&
+    matchesBlockReason(c, blockTerms) &&
     caseSearchText(c.id, c.definition).includes(term),
   );
   return sortByPriority(rows, prioritySort.value, (row) => row.definition);
@@ -341,14 +376,8 @@ const pages = computed(() =>
 );
 const visible = computed(() =>
   filtered.value.slice((page.value - 1) * 15, page.value * 15).map(c => {
-    if (manuallyPassed(c) || !["阻塞", "已阻塞"].includes(statusOf(c))) return { c };
-    const live = liveRows.value.get(c.id);
-    const preconditions = show(c.definition["前置条件"]);
-    if (!live && c.preparation?.state === "blocked") {
-      return { c, block: explainBlockReason(c.preparation.reason, preconditions) };
-    }
-    const outcome = live ?? c.outcome;
-    return { c, block: outcome && caseOutcomeDetails(outcome, preconditions).block };
+    const details = caseBlockDetails(c);
+    return details ? { c, block: details.block } : { c };
   }),
 );
 const displayedAssets = computed(() =>
@@ -415,7 +444,7 @@ function date(n: number) {
 function selectAll() {
   selected.value = allSelected.value ? [] : [...selectable.value];
 }
-watch([filter, query, resultFilter, prioritySort, () => selectedFeatureIds.value.join("\u0000")], () => {
+watch([filter, query, blockReasonQuery, resultFilter, prioritySort, () => selectedFeatureIds.value.join("\u0000")], () => {
   manualNotice.value = "";
   selected.value = [];
   page.value = 1;
@@ -614,7 +643,7 @@ onBeforeUnmount(() => {
               <p v-else>已选 {{ selectedFeatureIds.length }} 个功能点，关联 {{ selectedFeatureCaseCount }} 条用例<template v-if="!readOnly">；当前筛选结果可自动执行 {{ featureExecutionIds.length }} 条。</template></p>
               <button v-if="selectedFeatureIds.length && !readOnly" type="button" class="btn primary small"
                 :disabled="submitting || !featureExecutionIds.length"
-                :title="executionLocked ? '当前有任务正在执行，请等待结束后再执行' : !featureExecutionIds.length ? '当前筛选结果没有可自动执行的用例' : '执行当前功能点、搜索与状态筛选范围内可自动执行的用例'"
+                :title="executionLocked ? '当前有任务正在执行，请等待结束后再执行' : !featureExecutionIds.length ? '当前筛选结果没有可自动执行的用例' : '执行当前功能点、搜索、阻塞原因与状态筛选范围内可自动执行的用例'"
                 @click="submit('execute', featureExecutionIds)">
                 <Play :size="14" aria-hidden="true" />执行所选功能（{{ featureExecutionIds.length }}）
               </button>
@@ -623,6 +652,9 @@ onBeforeUnmount(() => {
           <div class="case-list-tools case-execution-tools">
             <label class="search"><Search :size="16" aria-hidden="true" />
               <input v-model="query" type="search" aria-label="搜索执行用例" placeholder="搜索编号、标题、步骤或预期" />
+            </label>
+            <label class="search block-reason-search"><Filter :size="16" aria-hidden="true" />
+              <input v-model="blockReasonQuery" type="search" aria-label="按阻塞原因模糊搜索" placeholder="按阻塞原因模糊搜索" />
             </label>
             <label class="case-select"><Filter :size="15" aria-hidden="true" />
               <select v-model="resultFilter" aria-label="筛选执行结果">
@@ -702,8 +734,8 @@ onBeforeUnmount(() => {
             </tr></tbody>
           </table>
           <div v-if="!filtered.length" class="case-list-empty" role="status">
-            <p>{{ query || resultFilter ? "没有符合筛选条件的用例" : "本单尚无冒烟用例" }}</p>
-            <button v-if="query || resultFilter" class="text-btn" @click="query = ''; resultFilter = ''">清除筛选</button>
+            <p>{{ query || blockReasonQuery || resultFilter ? "没有符合筛选条件的用例" : "本单尚无冒烟用例" }}</p>
+            <button v-if="query || blockReasonQuery || resultFilter" class="text-btn" @click="query = ''; blockReasonQuery = ''; resultFilter = ''">清除筛选</button>
           </div>
           <div class="case-list-footer">
             <span>共 {{ filtered.length }} 条<template v-if="selected.length"> · 已选 {{ selected.length }} 条</template></span>
