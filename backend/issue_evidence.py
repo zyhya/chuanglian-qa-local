@@ -103,7 +103,35 @@ def locations(store, db, tid, ref):
             archive = casefiles.ticket_file(store.directory, tid, row[0])
     if not folder and archive:
         folder = archive.parent
+    if not folder:
+        folder = selected_workspace_folder(store, db, tid, ref)
     return folder, archive
+
+
+def selected_workspace_folder(store, db, tid, ref):
+    """Resolve selected-batch evidence when no HTML report or ZIP was produced."""
+    match = re.fullmatch(r"b([1-9]\d{0,17})", ref or "")
+    if not match:
+        return None
+    row = db.execute(
+        "SELECT directory FROM execution_workspaces WHERE ticket=? AND ref=?", (tid, ref)
+    ).fetchone()
+    directory = row["directory"] if row else ""
+    if not re.fullmatch(rf"qa-{tid}-[0-9a-f]{{8}}", directory or ""):
+        return None
+    runs = (store.directory / "runs").resolve()
+    job_root = runs / directory
+    parent = job_root / "reports" / f"qa-{tid}"
+    folder = parent / f"qa-{tid}-selection-{match.group(1)}"
+    try:
+        if job_root.is_symlink() or folder.is_symlink() or not folder.is_dir():
+            return None
+        resolved = folder.resolve()
+        if resolved.parent != parent.resolve() or not resolved.is_relative_to(runs):
+            return None
+        return resolved
+    except (OSError, RuntimeError):
+        return None
 
 
 def load(store, tid, iid, key):

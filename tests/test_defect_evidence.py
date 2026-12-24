@@ -1,11 +1,12 @@
 """Evidence is scoped to the immutable report, regardless of the editable notes."""
 
 from base64 import b64decode
+import json
 from zipfile import ZipFile
 
 import pytest
 from test_defects import setup_ticket
-from test_quality_workflow import HEADERS, authenticated
+from test_quality_workflow import HEADERS, authenticated, definition
 from test_roles import account, role
 
 from backend import casework, issue_evidence, quality
@@ -171,3 +172,61 @@ async def test_evidence_personal_read_is_scoped_to_owner(platform):
             await client.post(issue, headers=HEADERS, json={"action": "confirm"})
         ).status_code == expected
     assert (await client.get(url)).content == PNG
+
+
+@pytest.mark.anyio
+async def test_selected_batch_evidence_without_report_archive(platform):
+    client, store = platform
+    await authenticated(client)
+    tid, _, _ = setup_ticket(store)
+    run = f"qa-{tid}-deadbeef"
+    report = store.directory / "runs" / run / "reports" / f"qa-{tid}" / f"qa-{tid}-selection-7"
+    (report / "evidence" / "OR-019").mkdir(parents=True)
+    (report / "evidence" / "OR-019" / "owner-changed-no-reason.png").write_bytes(PNG)
+    evidence = "evidence/OR-019/owner-changed-no-reason.png"
+    with quality.transaction(store, True) as db:
+        db.execute(
+            """INSERT INTO case_runs(id,ticket_id,request_key,mode,selection,definitions,status,created,updated,outcomes)
+               VALUES(7,?,?,?,?,?,?,?,?,?)""",
+            (
+                tid,
+                "execute-evidence-fixture",
+                "execute",
+                json.dumps(["C1"]),
+                json.dumps([definition("C1", "商品库存")], ensure_ascii=False),
+                "failed",
+                quality.stamp(),
+                quality.stamp(),
+                json.dumps([{"case_id": "C1", "status": "未通过", "evidence": [evidence]}], ensure_ascii=False),
+            ),
+        )
+        db.execute(
+            "INSERT INTO execution_workspaces(ticket,ref,directory) VALUES(?,?,?)",
+            (tid, "b7", run),
+        )
+        casework.persist(
+            db,
+            tid,
+            7,
+            {
+                "defects": [
+                    {
+                        "缺陷编号": "BUG-SEL-001",
+                        "严重程度": "严重",
+                        "标题": "证据读取回归",
+                        "用例编号": "C1",
+                        "证据": evidence + "；红框标出结果区域",
+                    }
+                ]
+            },
+        )
+        iid = db.execute(
+            "SELECT id FROM qa_issues WHERE ticket=? AND number=?", (tid, "BUG-SEL-001")
+        ).fetchone()[0]
+    root = f"/api/tickets/{tid}/issues/{iid}/evidence"
+    entries = (await client.get(root)).json()
+    images = [entry for entry in entries if entry["image"]]
+    assert [entry["path"] for entry in images] == [evidence]
+    response = await client.get(root + "/" + images[0]["key"])
+    assert response.status_code == 200
+    assert response.content == PNG and response.headers["content-type"] == "image/png"
