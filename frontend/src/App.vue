@@ -611,7 +611,7 @@ const loadedKinds = new Set<string>();
 const configKinds = computed(() =>
   form.value
     ? "projects,products,environments,models,agents"
-    : selectedId.value && (["case-list", "defect-list"].includes(page.value) || ["report","runs","defects"].includes(ticketSection.value)) ? "projects,products,environments"
+    : selectedId.value && (["case-list", "defect-list"].includes(page.value) || ["environment","report","runs","defects"].includes(ticketSection.value)) ? "projects,products,environments"
     : catalogKind.value === "products" ? (libraryPage.value ? "products,projects,environments" : "products,projects")
     : catalogKind.value === "environments" ? "environments,products,projects"
     : (catalogKind.value === "agents" || catalogKind.value === "models")
