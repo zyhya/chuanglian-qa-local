@@ -482,6 +482,15 @@ class Runner:
     def __init__(self, store: Store):
         self.store = store
         self.active_tasks = {}
+        self.auxiliary_active = 0
+        self.instance_status = Path(os.environ["CHUANGLIAN_RELEASE_STATUS"]) if os.environ.get("CHUANGLIAN_RELEASE_STATUS") else None
+        self.drain_file = Path(os.environ["CHUANGLIAN_RELEASE_DRAIN"]) if os.environ.get("CHUANGLIAN_RELEASE_DRAIN") else None
+        self.hold_file = Path(os.environ["CHUANGLIAN_RELEASE_HOLD"]) if os.environ.get("CHUANGLIAN_RELEASE_HOLD") else None
+        try:
+            self.release_port = int(os.environ.get("CHUANGLIAN_RELEASE_PORT") or 0)
+        except ValueError:
+            self.release_port = 0
+        self.release_commit = os.environ.get("CHUANGLIAN_RELEASE_COMMIT", "")
         self.check_lock = asyncio.Lock()
         self.local_binaries = {}
         self.dispatch_lock = asyncio.Lock()
@@ -499,6 +508,22 @@ class Runner:
             "engines": {},
             "checkedAt": 0,
         }
+
+    def write_instance_status(self, *, draining=False, held=False):
+        if self.instance_status is None:
+            return
+        value = {
+            "pid": os.getpid(), "port": self.release_port, "commit": self.release_commit,
+            "active": len(self.active_tasks) + self.auxiliary_active,
+            "draining": draining, "held": held, "updated": now(),
+        }
+        temp = self.instance_status.with_name(self.instance_status.name + f".{os.getpid()}.tmp")
+        try:
+            self.instance_status.parent.mkdir(parents=True, exist_ok=True)
+            temp.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+            os.replace(temp, self.instance_status)
+        except OSError:
+            temp.unlink(missing_ok=True)
 
     async def check(self):
         async with self.check_lock:
@@ -650,8 +675,17 @@ class Runner:
 
         await asyncio.to_thread(review_preflight.restore_legacy, self.store)
         while True:
-            if self.info.get("checkedAt") and await asyncio.to_thread(review_preflight.run_next, self.store, self):
-                continue
+            held_or_draining = bool(
+                (self.hold_file and self.hold_file.exists()) or (self.drain_file and self.drain_file.exists())
+            )
+            if self.info.get("checkedAt") and not held_or_draining:
+                self.auxiliary_active += 1
+                try:
+                    checked = await asyncio.to_thread(review_preflight.run_next, self.store, self)
+                finally:
+                    self.auxiliary_active -= 1
+                if checked:
+                    continue
             await asyncio.sleep(2)
 
     async def serve(self):
@@ -659,15 +693,20 @@ class Runner:
             tasks.create_task(self.monitor())
             tasks.create_task(self.check_reviewed_batches())
             while True:
-                if self.info["online"]:
+                draining = bool(self.drain_file and self.drain_file.exists())
+                held = bool(self.hold_file and self.hold_file.exists())
+                self.write_instance_status(draining=draining, held=held)
+                job = None
+                if self.info["online"] and not draining and not held:
                     self.info["seen"] = now()
                     async with self.dispatch_lock:
                         job = self.store.claim([name for name, entry in self.info["engines"].items() if entry["online"]])
                         if job:
                             tasks.create_task(self.execute(*job))
-                    if job:
-                        await asyncio.sleep(0)
-                        continue
+                if job:
+                    await asyncio.sleep(0)
+                    continue
+                self.write_instance_status(draining=draining, held=held)
                 await asyncio.sleep(2)
 
     async def stop(self, ticket_id, target, *, queued_only=False):

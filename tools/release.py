@@ -12,6 +12,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -23,6 +24,8 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+INTERNAL_PORT_OFFSET = 10
+INTERNAL_PORT_COUNT = 100
 
 
 class ReleaseError(Exception):
@@ -63,6 +66,137 @@ def lock(directory, name):
         except BlockingIOError:
             raise ReleaseError("已有发布任务占用该目录") from None
         yield
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def terminate_pid(pid, timeout=20):
+    if not pid_alive(pid):
+        return
+    os.kill(pid, signal.SIGTERM)
+    deadline = time.monotonic() + timeout
+    while pid_alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    if pid_alive(pid):
+        os.kill(pid, signal.SIGKILL)
+
+
+def active_work(data):
+    """Return active platform work without opening a writable database."""
+    database = Path(data) / "platform.sqlite3"
+    if not database.is_file():
+        return []
+    try:
+        db = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=2)
+    except sqlite3.Error as exc:
+        raise ReleaseError(f"无法检查活动任务：{exc}") from exc
+    try:
+        tickets = [
+            f"提测单#{row[0]}({row[1]})" for row in db.execute(
+                "SELECT id,status FROM tickets WHERE status IN ('queued','running') OR lease IS NOT NULL ORDER BY id"
+            )
+        ]
+        runs = [
+            f"批次#{row[0]}(提测单#{row[1]},{row[2]})" for row in db.execute(
+                "SELECT id,ticket_id,status FROM case_runs WHERE status IN ('queued','running') ORDER BY id"
+            )
+        ]
+        return tickets + runs
+    except sqlite3.Error as exc:
+        raise ReleaseError(f"无法检查活动任务：{exc}") from exc
+    finally:
+        db.close()
+
+
+def internal_port(port):
+    start = port + INTERNAL_PORT_OFFSET if port + INTERNAL_PORT_OFFSET < 65536 else 1024
+    for candidate in range(start, min(start + INTERNAL_PORT_COUNT, 65536)):
+        try:
+            with socket.create_server(("127.0.0.1", candidate)):
+                return candidate
+        except OSError:
+            continue
+    raise ReleaseError("没有可用的内部服务端口")
+
+
+def read_json_file(path, default=None):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+
+
+def gateway_info(releases, port):
+    info = read_json_file(releases / "gateway.json")
+    if not isinstance(info, dict):
+        return None
+    pid = info.get("pid")
+    if not isinstance(pid, int) or pid <= 0 or info.get("port") != port or not pid_alive(pid):
+        return None
+    return info
+
+
+def spawn_gateway(releases, port, lan_ip):
+    releases.mkdir(parents=True, exist_ok=True)
+    log_path = releases / "gateway.log"
+    command = [sys.executable, str(ROOT / "tools" / "gateway.py"), "--route", str(releases / "gateway-route.json"), "--port", str(port)]
+    if lan_ip:
+        command += ["--lan-ip", str(lan_ip)]
+    log = log_path.open("ab")
+    try:
+        process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                   start_new_session=True, close_fds=True)
+    finally:
+        log.close()
+    write_json(releases / "gateway.json", {
+        "pid": process.pid, "port": port, "lanIp": str(lan_ip) if lan_ip else "",
+        "route": str(releases / "gateway-route.json"),
+    })
+    return process
+
+
+def spawn_backend(source, data, commit, port, *, lan_ip, status, drain, hold):
+    env = os.environ.copy()
+    env["CHUANGLIAN_DATA_DIR"] = str(data)
+    env["CHUANGLIAN_RELEASE_COMMIT"] = commit
+    env["CHUANGLIAN_RELEASE_PORT"] = str(port)
+    env["CHUANGLIAN_RELEASE_STATUS"] = str(status)
+    env["CHUANGLIAN_RELEASE_DRAIN"] = str(drain)
+    env["CHUANGLIAN_RELEASE_HOLD"] = str(hold)
+    env.pop("PYTHONPATH", None)
+    env.pop("CHUANGLIAN_SKILL_PATH", None)
+    if lan_ip:
+        command = [str(python_at(source)), "-m", "backend.lan", str(lan_ip), "--port", str(port)]
+    else:
+        command = [str(python_at(source)), "-m", "uvicorn", "backend.app:app", "--host", "127.0.0.1", "--port", str(port)]
+    log_dir = Path(data) / "releases" / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log = (log_dir / f"backend-{port}.log").open("ab")
+    try:
+        return subprocess.Popen(command, cwd=source, env=env, stdin=subprocess.DEVNULL,
+                                stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=True, close_fds=True)
+    finally:
+        log.close()
+
+
+def spawn_reaper(releases, pid, status, drain):
+    command = [sys.executable, str(Path(__file__).resolve()), "reap", "--pid", str(pid),
+               "--status", str(status), "--drain", str(drain)]
+    log = (releases / "gateway.log").open("ab")
+    try:
+        return subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=True, close_fds=True)
+    finally:
+        log.close()
 
 
 def python_at(source):
@@ -123,12 +257,12 @@ def build(repository, releases, commit):
     return source
 
 
-def verify_service(addresses, source, commit, process):
+def verify_service(addresses, source, commit, process=None):
     http = build_opener(ProxyHandler({}))
     index = (source / "dist" / "index.html").read_bytes()
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        if process.poll() is not None:
+        if process is not None and process.poll() is not None:
             raise ReleaseError("发布服务在校验完成前已退出")
         try:
             for address in addresses:
@@ -200,6 +334,117 @@ def serve(releases, data, commit, lan_ip, port, *, publish):
                     child.wait()
 
 
+def publish_record(releases, commit, addresses, *, active_port=None, gateway=False):
+    record = {
+        "commit": commit,
+        "published_at": datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds"),
+        "addresses": addresses,
+        "workspaces": ["team", "demo"],
+    }
+    if active_port is not None:
+        record.update(rolling=True, activePort=active_port, gateway=gateway)
+    with (releases / "history.jsonl").open("a", encoding="utf-8") as history:
+        history.write(json.dumps(record, ensure_ascii=False) + "\n")
+        history.flush()
+        os.fsync(history.fileno())
+    write_json(releases / "current.json", record)
+
+
+def rollout(repository, releases, data, commit, lan_ip, port):
+    """Start a new backend, switch the stable gateway, then drain the old one."""
+    source = releases / commit
+    if source.is_symlink() or not prepared(source, commit):
+        raise ReleaseError(f"请先构建该提交 {commit}")
+    with lock(releases, "service.lock"):
+        gateway = gateway_info(releases, port)
+        route_path = releases / "gateway-route.json"
+        old_route = read_json_file(route_path) if gateway else None
+        hosts = ["127.0.0.1"] + ([str(lan_ip)] if lan_ip else [])
+        addresses = [f"http://{host}:{port}" for host in hosts]
+        if gateway is None:
+            busy = active_work(data)
+            if busy:
+                raise ReleaseError("首次切换滚动网关前仍有活动任务，请等待结束后再发布：" + "、".join(busy[:6]))
+            for host in hosts:
+                try:
+                    with socket.create_server((host, port)):
+                        pass
+                except OSError as exc:
+                    raise ReleaseError(f"公网端口 {host}:{port} 尚未释放，无法启用滚动发布：{exc}") from exc
+        active_port = internal_port(port)
+        instances = releases / "instances"
+        instances.mkdir(parents=True, exist_ok=True)
+        status_path = instances / f"{active_port}.json"
+        drain_path = instances / f"{active_port}.drain"
+        hold_path = instances / f"{active_port}.hold"
+        status_path.unlink(missing_ok=True)
+        drain_path.unlink(missing_ok=True)
+        hold_path.write_text(commit, encoding="utf-8")
+        child = spawn_backend(
+            source, data, commit, active_port, lan_ip=lan_ip,
+            status=status_path, drain=drain_path, hold=hold_path,
+        )
+        try:
+            verify_service([f"http://127.0.0.1:{active_port}"], source, commit, child)
+        except BaseException:
+            terminate_pid(child.pid)
+            hold_path.unlink(missing_ok=True)
+            raise
+
+        if isinstance(old_route, dict) and old_route.get("drain"):
+            Path(old_route["drain"]).write_text("drain\n", encoding="utf-8")
+        new_route = {
+            "port": active_port, "commit": commit, "pid": child.pid,
+            "lanIp": str(lan_ip) if lan_ip else "",
+            "status": str(status_path), "drain": str(drain_path), "hold": str(hold_path),
+        }
+        write_json(route_path, new_route)
+        hold_path.unlink(missing_ok=True)
+        gateway_process = None
+        try:
+            if gateway is None:
+                gateway_process = spawn_gateway(releases, port, lan_ip)
+                verify_service(addresses, source, commit, gateway_process)
+            else:
+                verify_service(addresses, source, commit)
+        except BaseException:
+            hold_path.write_text("rollback\n", encoding="utf-8")
+            if isinstance(old_route, dict):
+                write_json(route_path, old_route)
+                old_drain = Path(old_route.get("drain", ""))
+                if old_route.get("drain"):
+                    old_drain.unlink(missing_ok=True)
+            if gateway_process is not None:
+                terminate_pid(gateway_process.pid)
+            terminate_pid(child.pid)
+            raise
+
+        publish_record(releases, commit, addresses, active_port=active_port, gateway=True)
+        if isinstance(old_route, dict) and old_route.get("pid") and old_route.get("status") and old_route.get("drain"):
+            spawn_reaper(releases, old_route["pid"], old_route["status"], old_route["drain"])
+        return {"commit": commit, "activePort": active_port, "pid": child.pid}
+
+
+def reap(pid, status_path, drain_path, settle_seconds=4):
+    """Stop a drained backend only after its active task count reaches zero."""
+    zero_since = None
+    while pid_alive(pid):
+        info = read_json_file(status_path)
+        if (
+            Path(drain_path).exists() and isinstance(info, dict)
+            and info.get("pid") == pid and info.get("draining") is True
+            and info.get("active") == 0
+        ):
+            zero_since = zero_since or time.monotonic()
+            if time.monotonic() - zero_since >= settle_seconds:
+                terminate_pid(pid, timeout=30)
+                return 0
+        else:
+            zero_since = None
+        time.sleep(1)
+    return 0
+
+
 def port_number(value):
     port = int(value)
     if not 1 <= port <= 65535:
@@ -216,7 +461,17 @@ def main():
     serve_args.add_argument("revision", nargs="?")
     serve_args.add_argument("--lan-ip", type=IPv4Address)
     serve_args.add_argument("--port", type=port_number, default=5186)
+    roll_args = actions.add_parser("roll", help="滚动发布：切换网关流量并等待旧版本任务排空")
+    roll_args.add_argument("revision")
+    roll_args.add_argument("--lan-ip", type=IPv4Address)
+    roll_args.add_argument("--port", type=port_number, default=5186)
+    reap_args = actions.add_parser("reap", help=argparse.SUPPRESS)
+    reap_args.add_argument("--pid", type=int, required=True)
+    reap_args.add_argument("--status", type=Path, required=True)
+    reap_args.add_argument("--drain", type=Path, required=True)
     args = parser.parse_args()
+    if args.action == "reap":
+        return reap(args.pid, args.status, args.drain)
     data = Path(os.environ.get("CHUANGLIAN_DATA_DIR") or ROOT / ".runtime").resolve()
     releases = data / "releases"
     try:
@@ -235,6 +490,10 @@ def main():
             return 0
         if args.lan_ip and (args.lan_ip.is_unspecified or args.lan_ip.is_loopback or args.lan_ip.is_multicast):
             raise ReleaseError("请指定本机局域网网卡的 IPv4 地址")
+        if args.action == "roll":
+            result = rollout(ROOT, releases, data, commit, args.lan_ip, args.port)
+            print(f"滚动发布完成 {result['commit']}，当前后端端口 {result['activePort']}", flush=True)
+            return 0
         return serve(releases, data, commit, args.lan_ip, args.port, publish=bool(args.revision))
     except (OSError, ValueError, subprocess.CalledProcessError, ReleaseError) as exc:
         print(f"发布失败 {exc}", file=sys.stderr)
