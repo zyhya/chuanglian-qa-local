@@ -16,7 +16,11 @@ const appendIds = ref<number[]>([]);
 const appendBusy = ref(false);
 const appendError = ref("");
 const appendNotice = ref("");
-const active = computed(() => ["queued", "running"].includes(props.ticket.executionStatus ?? props.ticket.status));
+const active = computed(() => {
+  const state = props.ticket.executionStatus ?? props.ticket.status;
+  if (props.space === "demo") return ["queued", "running"].includes(state);
+  return state === "running" || ["queued", "running"].includes(props.ticket.status) || Boolean(props.ticket.dispatch);
+});
 const candidateEnvironments = computed(() => {
   const selected = new Set([
     ...(props.ticket.environmentIds ?? []),
