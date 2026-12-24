@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from zipfile import ZipFile
 
-from backend.skill_library import prepare
+from backend.skill_library import PLAYWRIGHT_RELEASE_DIGESTS, prepare
 
 ASSETS = Path(__file__).resolve().parents[1] / "backend" / "assets"
 
@@ -88,6 +88,10 @@ def test_bundled_workflows_require_requirement_analysis_and_methods():
             audit = package.read("assets/starter-repo/framework/coverage_audit.py").decode()
             assert "ANALYSIS_SCHEMA_VERSION = 2" in audit
             assert "_validate_method_coverage" in audit
+
+
+def test_previous_playwright_bundle_is_migrated_to_method_analysis_release():
+    assert "87ec15c90b895ac4c896346c0cfc7702d736ed8f7e210baf85391f84cf20e18d" in PLAYWRIGHT_RELEASE_DIGESTS
 
 
 def test_bundled_workflows_accept_bounded_text_input_controls():
