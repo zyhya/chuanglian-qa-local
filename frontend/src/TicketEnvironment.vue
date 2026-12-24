@@ -1,16 +1,34 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { Settings2 } from "lucide-vue-next";
-import { efforts, terminalNames } from "./catalog";
+import { computed, ref } from "vue";
+import { Plus, Settings2 } from "lucide-vue-next";
+import { efforts, terminalNames, type Catalog } from "./catalog";
 import { engineNames } from "./materials";
 import type { Ticket, Space } from "./tickets";
 import AccountInputs from "./AccountInputs.vue";
 import { api } from "./api";
-const props = defineProps<{ ticket: Ticket; space: Space; readOnly?: boolean }>();
+const props = defineProps<{ ticket: Ticket; space: Space; catalog: Catalog; readOnly?: boolean }>();
+const emit = defineEmits<{ refresh: []; appendDemo: [ids: number[]] }>();
 const editLogin = ref(false),
   savedCount = ref(0),
   loginError = ref(""),
   saving = ref(false);
+const appendIds = ref<number[]>([]);
+const appendBusy = ref(false);
+const appendError = ref("");
+const appendNotice = ref("");
+const active = computed(() => ["queued", "running"].includes(props.ticket.executionStatus ?? props.ticket.status));
+const candidateEnvironments = computed(() => {
+  const selected = new Set([
+    ...(props.ticket.environmentIds ?? []),
+    ...(props.ticket.testEnvironments ?? []).map(env => env.id),
+  ]);
+  return props.catalog.environments.filter(env =>
+    env.enabled && env.productId === props.ticket.productId && !selected.has(env.id),
+  );
+});
+const canAppend = computed(() => !props.readOnly && Boolean(props.ticket.productId) &&
+  (props.space === "demo" || props.ticket.accountSource === "environment") &&
+  (candidateEnvironments.value.length > 0 || Boolean(appendNotice.value)));
 const accountInputs = ref<InstanceType<typeof AccountInputs>>();
 function closeLogin() {
   editLogin.value = false;
@@ -42,6 +60,28 @@ async function saveLogin() {
     loginError.value = (e as Error).message;
   } finally {
     saving.value = false;
+  }
+}
+async function appendEnvironments() {
+  if (!appendIds.value.length || appendBusy.value || active.value) return;
+  appendBusy.value = true;
+  appendError.value = "";
+  appendNotice.value = "";
+  try {
+    const ids = [...appendIds.value];
+    if (props.space === "demo") {
+      emit("appendDemo", ids);
+      appendNotice.value = "示例工作区已追加所选辅助后台环境。";
+    } else {
+      await api("tickets/" + props.ticket.id + "/environments", "POST", { environmentIds: ids });
+      appendNotice.value = "已追加所选辅助后台环境，后续执行会自动读取。";
+      emit("refresh");
+    }
+    appendIds.value = [];
+  } catch (e) {
+    appendError.value = (e as Error).message;
+  } finally {
+    appendBusy.value = false;
   }
 }
 </script>
@@ -83,6 +123,32 @@ async function saveLogin() {
     <p v-if="ticket.accountSource === 'environment'" class="field-help">
       执行器在每次任务启动时读取所选终端的地址和账号。
     </p>
+  </section>
+  <section v-if="canAppend" class="ticket-card append-environments">
+    <header class="ticket-card-head">
+      <h2>追加辅助后台环境</h2>
+    </header>
+    <p class="field-help">
+      为已有提测单补充用户管理中心、产品管理平台等后台入口。追加后，后续启动的执行任务会自动读取这些环境及其账号；已启动的批次不受影响。
+    </p>
+    <div v-if="candidateEnvironments.length" class="append-list" role="group" aria-label="可追加的辅助后台环境">
+      <label v-for="env in candidateEnvironments" :key="env.id" class="append-option" :class="{ checked: appendIds.includes(env.id) }">
+        <input v-model="appendIds" type="checkbox" :value="env.id" :disabled="appendBusy || active" />
+        <span>
+          <strong>{{ env.name }}</strong>
+          <small>#{{ env.id }} · {{ terminalNames[env.terminal || ""] || env.terminal }} · {{ env.testLoginCount || 0 }} 个环境账号</small>
+          <code v-if="env.entry">{{ env.entry }}</code>
+        </span>
+      </label>
+    </div>
+    <p v-if="active" class="field-help">当前有任务正在执行，等结束后才能追加辅助后台环境。</p>
+    <p v-if="appendError" class="error" role="alert">{{ appendError }}</p>
+    <p v-if="appendNotice" class="notice" role="status">{{ appendNotice }}</p>
+    <div v-if="candidateEnvironments.length" class="append-actions">
+      <button type="button" class="btn primary small" :disabled="appendBusy || active || !appendIds.length" @click="appendEnvironments">
+        <Plus :size="14" aria-hidden="true" />{{ appendBusy ? "追加中…" : "追加所选环境" }}
+      </button>
+    </div>
   </section>
   <section class="ticket-card">
     <h2>执行配置</h2>
@@ -171,3 +237,18 @@ async function saveLogin() {
     </form>
   </section>
 </template>
+
+<style scoped>
+.append-list { display: grid; gap: 8px; margin: 12px 0; }
+.append-option {
+  display: flex; align-items: flex-start; gap: 9px; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface); cursor: pointer;
+}
+.append-option.checked { border-color: #c5baea; background: var(--purple-soft, #f7f5ff); }
+.append-option input { flex: none; width: 15px; height: 15px; margin: 3px 0 0; accent-color: var(--accent); }
+.append-option span { display: grid; gap: 3px; min-width: 0; }
+.append-option strong { font-size: 14px; }
+.append-option small { color: var(--secondary); font-size: 12px; }
+.append-option code { overflow-wrap: anywhere; color: var(--secondary); font-size: 11px; }
+.append-actions { display: flex; justify-content: flex-end; }
+</style>

@@ -108,3 +108,23 @@ def test_bundled_workflows_accept_bounded_text_input_controls():
                 assert "文本最大长度验收口径" in text
                 assert "不强制出现长度提示" in text
                 assert "金额精度、证件及手机号格式仍按各自规则严格校验" in text
+
+
+def test_bundled_workflows_prepare_auxiliary_backends_and_roles():
+    manifest = json.loads((ASSETS / "workflow-skill-versions.json").read_text())
+    for filename, entry in zip(
+        ("a-e2e-test-workflow.zip", "a-e2e-test-workflow-playwright.zip"), manifest
+    ):
+        _, _, digest, _ = prepare(filename, (ASSETS / filename).read_bytes())
+        assert digest == entry["digest"]
+        with ZipFile(ASSETS / filename) as package:
+            skill = package.read("SKILL.md").decode()
+            assert "辅助后台" in skill and "environmentId" in skill
+            reference = package.read("references/test-data.md").decode()
+            assert "## 多后台环境与临时角色账号" in reference
+            for term in ("临时角色", "用户管理中心", "产品管理平台", "学管平台",
+                         "不得根据前端源码猜端口", "404/5xx", "不得在超管可以创建"):
+                assert term in reference
+            execution = "references/playwright-execution.md" if "playwright" in filename else "references/computer-use-execution.md"
+            assert "辅助后台" in package.read(execution).decode()
+    assert "995e033ac7a9dbbecc82110189d6ebc0167423cc30d8850e926e7fa35f26318d" in PLAYWRIGHT_RELEASE_DIGESTS

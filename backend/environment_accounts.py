@@ -58,6 +58,13 @@ def target(endpoints):
     return next((e["entry"] for e in endpoints if e["terminal"] not in ("native","miniapp")), "")
 
 
+def ticket_target(snapshot, endpoints):
+    """Keep the ticket's original target when auxiliary environments are appended."""
+    auxiliary = {int(value) for value in snapshot.get("auxiliaryEnvironmentIds") or ()}
+    primary = [endpoint for endpoint in endpoints if endpoint["id"] not in auxiliary]
+    return target(primary or endpoints)
+
+
 def migrate(db, vault):
     """Import only unambiguous explicit bindings to the original product and endpoint, once."""
     db.execute("BEGIN IMMEDIATE")

@@ -551,6 +551,27 @@ function repositorySaved({ ticketId, gitRepo, gitRef }: RepositoryUpdate) {
     detail.value = { ...detail.value, gitRepo, gitRef };
   }
 }
+function appendDemoEnvironments({ ticketId, environmentIds }: { ticketId: number; environmentIds: number[] }) {
+  if (!demo.value) return;
+  const saved = demoData();
+  const original = saved.tickets.find(t => t.id === ticketId)
+    ?? seedTickets(saved.anchor, saved.catalog).find(t => t.id === ticketId);
+  if (!original) return;
+  const existing = original.environmentIds ?? [];
+  const additions = environmentIds.filter(id => !existing.includes(id));
+  if (!additions.length) return;
+  const ids = [...existing, ...additions];
+  const updated = {
+    ...original,
+    environmentIds: ids,
+    auxiliaryEnvironmentIds: [...new Set([...(original.auxiliaryEnvironmentIds ?? []), ...additions])],
+    testEnvironments: saved.catalog.environments.filter(env => ids.includes(env.id)),
+  };
+  saved.tickets = [updated, ...saved.tickets.filter(t => t.id !== ticketId)];
+  persistDemo(saved);
+  time.value = Date.now();
+  listRefresh.value++;
+}
 function saveDemoVersion(productId: number, name: string, previous?: string) {
   const saved = demoData();
   const product = saved.catalog.products.find(p => p.id === productId);
@@ -1639,7 +1660,8 @@ async function logout() {
           :execution-chat-allowed="demo || user?.role === 'superadmin'"
           :personal="demoPersonal ? { listHref: '#demo/my-tickets', backLabel: '我的提测', ticketHref: '#demo/my-tickets/' + selected.id, questionsOnly: false, fromInbox: false } : undefined"
           @repeat="start(selected)" @refresh-ticket="refreshTicketDetail" @repository-saved="repositorySaved"
-          @start-demo="startDemoTicketTesting(selected)" @select-delivery="selectionTicket = selected" />
+          @start-demo="startDemoTicketTesting(selected)" @select-delivery="selectionTicket = selected"
+          @append-demo-environments="appendDemoEnvironments" />
         <TicketForm v-if="form && (demo || catalogReady)" :key="submissionDraftKey + '/' + resumeDraft + '/' + selectedDraftId"
           :space="space" :initial="initial" :draft-key="submissionDraftKey" :resume-draft="resumeDraft" :draft-id="selectedDraftId"
           :catalog="catalog" :runner-profiles="demo ? undefined : runner.profiles" :agent-options="workspaceCapabilities.agentOptions"

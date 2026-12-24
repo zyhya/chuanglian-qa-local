@@ -55,6 +55,7 @@ export type Fields = {
   productId?: number;
   product?: string;
   environmentIds?: number[];
+  auxiliaryEnvironmentIds?: number[];
   suiteIds?: number[];
   suiteInputs?: import("./quality").Choice[];
   testEnvironments?: import("./catalog").Entry[];

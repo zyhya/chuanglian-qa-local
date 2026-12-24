@@ -441,7 +441,7 @@ class Store:
                 regression.frozen(db, snapshot | {"id":ticket_id})
             if snapshot.get("accountSource") == "environment":
                 envs = environment_accounts.selected(db, snapshot["projectId"], snapshot["productId"], snapshot["environmentIds"])
-                target = environment_accounts.target(envs)
+                target = environment_accounts.ticket_target(snapshot, envs)
                 if access["auth"] and access["auth"]["type"] != "none":
                     def origin(url):
                         u = urlsplit(url)
@@ -490,6 +490,65 @@ class Store:
             )
             db.commit()
             return len(logins)
+
+    def append_environments(self, ticket_id, environment_ids, actor=""):
+        """Append enabled same-product auxiliary backend environments to an existing ticket."""
+        requested = list(dict.fromkeys(environment_ids or ()))
+        if not requested:
+            raise ValueError("请选择要追加的辅助后台环境")
+        with closing(self.connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM tickets WHERE id=?", (ticket_id,)).fetchone()
+            if not row:
+                raise KeyError(ticket_id)
+            snapshot = json.loads(row["payload"])
+            if not snapshot.get("productId") or not snapshot.get("projectId"):
+                raise ValueError("该提测单未绑定项目和产品，无法追加辅助后台环境")
+            if snapshot.get("accountSource") != "environment":
+                raise ValueError("该提测单使用原单独立账号，请复制为新提测单后选择辅助后台环境")
+            existing = list(snapshot.get("environmentIds") or [])
+            additions = [eid for eid in requested if eid not in existing]
+            if not additions:
+                return public(db, row)
+            if quality.active(db, ticket_id):
+                raise ValueError("提测单正在执行，请等当前任务结束后再追加辅助后台环境")
+            added = environment_accounts.selected(
+                db, snapshot["projectId"], snapshot["productId"], additions, enabled=True
+            )
+            all_ids = [*existing, *additions]
+            envs = environment_accounts.selected(
+                db, snapshot["projectId"], snapshot["productId"], all_ids, enabled=False
+            )
+            auxiliary = list(dict.fromkeys([
+                *(snapshot.get("auxiliaryEnvironmentIds") or []), *additions,
+            ]))
+            updated_snapshot = snapshot | {
+                "environmentIds": all_ids,
+                "auxiliaryEnvironmentIds": auxiliary,
+                "testEnvironments": envs,
+                "target": environment_accounts.ticket_target(
+                    snapshot | {"auxiliaryEnvironmentIds": auxiliary}, envs
+                ),
+                "testLoginCount": sum(env["testLoginCount"] for env in envs),
+                "hasTestLogin": any(env["testLoginCount"] for env in envs),
+            }
+            from . import review_preflight
+            if review_preflight.pending(row):
+                pending = db.execute(
+                    "SELECT checkpoint,batch FROM review_preflights WHERE ticket=?", (ticket_id,)
+                ).fetchone()
+                if pending:
+                    review_preflight.wait_for_start(db, ticket_id, pending["checkpoint"], pending["batch"])
+            stamp = now()
+            names = "、".join(env["name"] for env in added)
+            note = f"追加辅助后台环境：{names}" + (f"（{actor}）" if actor else "")
+            updated = db.execute(
+                """UPDATE tickets SET payload=?, updated=?, events=json_insert(events,'$[#]',json(?))
+                   WHERE id=? RETURNING *""",
+                (encode(updated_snapshot), stamp, encode(event(note)), ticket_id),
+            ).fetchone()
+            db.commit()
+            return public(db, updated)
 
     def all(self):
         with closing(self.connect()) as db:

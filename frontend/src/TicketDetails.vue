@@ -49,7 +49,7 @@ const props = defineProps<{
   revisions: Record<string, string>;
   personal?: { listHref: string; backLabel: string; ticketHref: string; questionsOnly: boolean; fromInbox: boolean };
 }>();
-defineEmits<{ repeat: []; refreshTicket: []; repositorySaved: [update: RepositoryUpdate]; startDemo: []; selectDelivery: [] }>();
+defineEmits<{ repeat: []; refreshTicket: []; repositorySaved: [update: RepositoryUpdate]; startDemo: []; selectDelivery: []; appendDemoEnvironments: [payload: { ticketId: number; environmentIds: number[] }] }>();
 const statusTicket = computed(() => ({ ...props.ticket, status: props.ticket.executionStatus ?? props.ticket.status }));
 const batchReports = ref<BatchReport[]>([]);
 const batchReportError = ref("");
@@ -153,6 +153,9 @@ function href(k: TicketSection) {
           v-else-if="section === 'environment'" :read-only="!!personal"
           :ticket="ticket"
           :space="space"
+          :catalog="catalog"
+          @refresh="$emit('refreshTicket')"
+          @append-demo="$emit('appendDemoEnvironments', { ticketId: ticket.id, environmentIds: $event })"
         />
         <TicketReport
           v-else-if="section === 'report'"

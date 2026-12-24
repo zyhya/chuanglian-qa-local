@@ -114,6 +114,11 @@ class ReviewPreflightRetry(BaseModel):
     manual: list[Annotated[int, Field(gt=0)]] = Field(default_factory=list, max_length=30)
 
 
+class EnvironmentAppend(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    environmentIds: list[Annotated[int, Field(gt=0)]] = Field(min_length=1, max_length=30)
+
+
 class StressPlan(BaseModel):
     concurrency: int = Field(strict=True, ge=1, le=50)
     requests: int = Field(strict=True, ge=1, le=10000)
@@ -1220,7 +1225,7 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
                 ticket["relatedRegressions"] = linked
             if ticket.get("accountSource") == "environment" and not ticket.get("sourceTicketId"):
                 envs = environment_accounts.selected(db, ticket["projectId"], ticket["productId"], ticket["environmentIds"], enabled=False)
-                ticket.update(testEnvironments=envs, target=environment_accounts.target(envs))
+                ticket.update(testEnvironments=envs, target=environment_accounts.ticket_target(ticket, envs))
                 ticket.pop("testAccounts", None)
                 ticket["testLoginCount"] = sum(e["testLoginCount"] for e in envs)
                 ticket["hasTestLogin"] = bool(ticket["testLoginCount"])
@@ -1542,6 +1547,20 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         return {"hasTestLogin": True, "testLoginCount": count}
+
+    @api.post("/tickets/{ticket_id}/environments", dependencies=[Depends(same_origin)])
+    def append_ticket_environments(ticket_id: int, body: EnvironmentAppend, request: Request,
+                                   user=Depends(require_user)):
+        try:
+            ticket = request.app.state.store.append_environments(
+                ticket_id, body.environmentIds,
+                actor=user.get("displayName") or user.get("username") or "",
+            )
+        except KeyError:
+            raise HTTPException(404, "提测单不存在") from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"ticket": ticket}
 
     @api.post("/tickets/{ticket_id}/regressions", status_code=201, dependencies=[Depends(same_origin)])
     def create_regression(ticket_id: int, body: regression.Request, request: Request, user=Depends(require_user)):
