@@ -1762,15 +1762,19 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
 
-    def defect_rows(ticket_id, request):
+    def defect_rows(ticket_id, request, *, query="", state="", severity="", order=""):
         with quality.transaction(request.app.state.store) as db:
             if not db.execute("SELECT 1 FROM tickets WHERE id=?", (ticket_id,)).fetchone():
                 raise HTTPException(404, "提测单不存在")
-            return defects.export_rows(db, ticket_id)
+            return defects.export_rows(db, ticket_id, query=query, state=state, severity=severity, order=order)
 
     @api.get("/tickets/{ticket_id}/casework/export/{kind}")
     def export_casework(
-        ticket_id: int, kind: Literal["cases", "defects"], request: Request
+        ticket_id: int, kind: Literal["cases", "defects"], request: Request,
+        query: Annotated[str, Query(max_length=200)] = "",
+        state: Annotated[str, Query(max_length=32)] = "",
+        severity: Annotated[str, Query(max_length=32)] = "",
+        order: Literal["", "high", "low"] = "",
     ):
         project = f"qa-{ticket_id}"
         if kind == "cases":
@@ -1792,7 +1796,9 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
             body = {
                 "project_id": project,
                 "bugs": [
-                    dict(d["record"], 平台批次=d["batch"]) for d in defect_rows(ticket_id, request)
+                    dict(d["record"], 平台批次=d["batch"])
+                    for d in defect_rows(ticket_id, request, query=query, state=state,
+                                         severity=severity, order=order)
                 ],
             }
         return JSONResponse(
@@ -1862,9 +1868,17 @@ def create_app(directory=None, start_runner=True, *, lan_host: str | None = None
         )
 
     @api.get("/tickets/{ticket_id}/casework/defects.xlsx")
-    def export_defect_workbook(ticket_id: int, request: Request):
+    def export_defect_workbook(
+        ticket_id: int, request: Request,
+        query: Annotated[str, Query(max_length=200)] = "",
+        state: Annotated[str, Query(max_length=32)] = "",
+        severity: Annotated[str, Query(max_length=32)] = "",
+        order: Literal["", "high", "low"] = "",
+    ):
         try:
-            data = casefiles.defect_workbook(defect_rows(ticket_id, request))
+            data = casefiles.defect_workbook(
+                defect_rows(ticket_id, request, query=query, state=state, severity=severity, order=order)
+            )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         return Response(

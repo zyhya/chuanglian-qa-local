@@ -80,6 +80,15 @@ const visible = computed(() =>
 watch([query, filter, severityOrder, severityFilter], () => (page.value = 1));
 watch(pages, (n) => (page.value = Math.min(n, page.value)));
 const base = computed(() => "/api/tickets/" + p.ticket.id + "/casework/");
+const exportQuery = computed(() => {
+  const params = new URLSearchParams();
+  if (query.value.trim()) params.set("query", query.value.trim());
+  if (filter.value) params.set("state", filter.value);
+  if (severityFilter.value) params.set("severity", severityFilter.value);
+  if (severityOrder.value) params.set("order", severityOrder.value);
+  const value = params.toString();
+  return value ? "?" + value : "";
+});
 const selected = ref<Issue>(),
   mode = ref(""),
   form = ref<IssueChange>({ action: "" }),
@@ -262,7 +271,7 @@ async function save() {
 }
 async function download(xlsx: boolean) {
   const data = demoCaseBook(p.ticket);
-  data.defects = p.book.issues.map((i) => ({
+  data.defects = filtered.value.map((i) => ({
     batch: i.originRef?.startsWith("b")
       ? Number(i.originRef.slice(1))
       : i.originRef && i.originRef !== p.book.reports[0]?.ref
@@ -316,10 +325,10 @@ async function download(xlsx: boolean) {
         >
         <template v-if="book.issues.length">
           <template v-if="space === 'team'">
-            <a class="case-utility" :href="base + 'defects.xlsx'" download
+            <a class="case-utility" :href="base + 'defects.xlsx' + exportQuery" download
               ><Download :size="15" />导出 Excel</a
             >
-            <a class="case-utility" :href="base + 'export/defects'" download
+            <a class="case-utility" :href="base + 'export/defects' + exportQuery" download
               ><Download :size="15" />导出 JSON</a
             >
           </template>

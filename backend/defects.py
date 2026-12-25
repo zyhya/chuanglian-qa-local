@@ -312,7 +312,30 @@ def number(row):
     return row["number"] or f"QA-{row['ticket']:04d}-MAN-{row['id']:03d}"
 
 
-def export_rows(db, tid):
+def _text(value):
+    if isinstance(value, list):
+        return "\n".join(_text(item) for item in value)
+    if value is None:
+        return ""
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def severity_rank(value):
+    label = _text(value).strip().lower()
+    if not label or label == PENDING_SEVERITY:
+        return 5
+    if re.search(r"致命|紧急|阻断|\bs1\b|\bp0\b|critical|blocker", label):
+        return 1
+    if re.search(r"严重|高|\bs2\b|\bp1\b|major|high", label):
+        return 2
+    if re.search(r"轻微|建议|低|\bs4\b|\bp3\b|minor|low|trivial", label):
+        return 4
+    return 3
+
+
+def export_rows(db, tid, *, query="", state="", severity="", order=""):
     primary = q.primary_ref(db, tid)
     raw = {
         (
@@ -321,7 +344,13 @@ def export_rows(db, tid):
         ): json.loads(r["record"])
         for r in db.execute("SELECT * FROM ticket_defects WHERE ticket_id=?", (tid,))
     }
-    rows = []
+    needle = _text(query).strip().lower()
+    state_filter = _text(state).strip()
+    if state_filter and state_filter not in STATES:
+        state_filter = next((key for key, label in STATES.items() if label == state_filter), state_filter)
+    severity_filter = _text(severity).strip()
+    order_filter = _text(order).strip()
+    entries = []
     for i in db.execute(
         """SELECT i.*, (SELECT detail FROM qa_issue_events WHERE issue=i.id AND state='closed'
                          ORDER BY id DESC LIMIT 1) AS closure
@@ -341,6 +370,11 @@ def export_rows(db, tid):
             else 0
         )
         record = json.loads(i["record"])
+        display_severity = _text(record.get("severity")).strip() or PENDING_SEVERITY
+        if state_filter and i["state"] != state_filter:
+            continue
+        if severity_filter and display_severity != severity_filter:
+            continue
         bug = raw.get((ref, i["number"]), {}).copy()
         bug.update({name: record[k] for k, name in FIELDS.items() if k in record})
         if record.get("severityReason"):
@@ -366,5 +400,14 @@ def export_rows(db, tid):
                     ],
                 )
             )
-        rows.append({"batch": batch, "record": bug})
-    return rows
+        if needle and needle not in f"{number(i)} {_text(record.get('title') or bug.get('标题') or '')}".lower():
+            continue
+        entries.append((display_severity, {"batch": batch, "record": bug}))
+    if order_filter in ("high", "low"):
+        def sort_key(entry):
+            rank = severity_rank(entry[0])
+            if rank == 5:
+                return (1, 0)
+            return (0, rank if order_filter == "high" else -rank)
+        entries.sort(key=sort_key)
+    return [entry for _, entry in entries]

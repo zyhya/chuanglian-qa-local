@@ -514,7 +514,11 @@ export async function downloadDemoReview(t: Ticket, review: Review, bundle = fal
 export async function downloadDemoDefectsExcel(t: Ticket, book: CaseBook) {
   const { strToU8, zipSync } = await import("fflate");
   const records = book.defects.map(d => ({ ...d.record, 平台批次: d.batch } as Record<string, unknown>));
-  const columns = Object.keys(records[0] ?? {});
+  const columns = Object.keys(records[0] ?? {
+    缺陷编号: "", 严重程度判定依据: "", 标题: "", 严重程度: "", 状态: "", 关闭原因: "",
+    处理人: "", 修复说明: "", 修复版本: "", 用例编号: "", 发现版本: "", 测试环境: "",
+    前置条件: "", 复现步骤: "", 预期结果: "", 实际结果: "", "测试数据/记录": "", 证据: "", 外部缺陷单: "",
+  });
   const rows = [columns, ...records.map(row => columns.map(key => String(row[key] ?? "")))];
   const xmlText = (text: string) => text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const sheet = rows.map(row => "<row>" + row.map(value => '<c t="inlineStr"><is><t xml:space="preserve">' + xmlText(value) + "</t></is></c>").join("") + "</row>").join("");
