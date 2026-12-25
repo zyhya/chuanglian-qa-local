@@ -9,7 +9,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import ZipFile, is_zipfile
 
-from . import acceptance, case_activity, casefiles, defects, catalog, preflight, progress, quality, requirement_qa
+from . import acceptance, blocker_gate, case_activity, casefiles, defects, catalog, preflight, progress, quality, requirement_qa
 from .execution_reports import verified_batches
 from . import test_data
 
@@ -435,7 +435,7 @@ def copy_outputs(previous, root, paths):
             shutil.copy2(source, target)
 
 
-def restore_reports(previous, root, project, suite, selection, saved, *, smoke_retry=None, manual_smoke=None):
+def restore_reports(previous, root, project, suite, selection, saved, *, smoke_retry=None, manual_smoke=None, job=None):
     reports = Path("reports") / project
     if not (previous / reports).is_dir():
         if saved:
@@ -494,6 +494,16 @@ def restore_reports(previous, root, project, suite, selection, saved, *, smoke_r
         result = casefiles.scoped_results(root, manifest, partial=True) or {}
         keep = ("已通过",) if smoke_retry else ("已通过", "未通过", "阻塞")
         completed = [r for r in result.get("rows", []) if r["status"] in keep]
+        if job is not None and blocker_gate.preparers(job):
+            attempts = blocker_gate.load_attempts(copy)
+            requeue = {
+                row["case_id"] for row in completed
+                if row.get("status") == "阻塞" and row["case_id"] not in retained
+                and row["case_id"] not in attempts
+                and blocker_gate.kind(row.get("reason")) == "creatable"
+            }
+            if requeue:
+                completed = [row for row in completed if row["case_id"] not in requeue]
         finished = {r["case_id"] for r in completed}
         if not retained.keys() <= finished:
             raise ValueError("已回传用例的证据缺失，请核对原批次后开启新批次。")

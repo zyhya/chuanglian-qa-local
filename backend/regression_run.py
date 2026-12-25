@@ -9,7 +9,7 @@ from itertools import groupby
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
-from . import case_scripts, casefiles, execution_reports, execution_resume, regression, skill_reports, stage_config
+from . import blocker_gate, case_scripts, casefiles, execution_reports, execution_resume, regression, skill_reports, stage_config
 from .requirement_qa import ExecutionBlocked
 
 
@@ -28,6 +28,7 @@ def prompt(job, skill, login, page_tool):
 缺陷写入 projects/qa-{job['id']}/artifacts/defects.json 的 bugs 和 defects.xlsx，保留本轮先前缺陷。复现步骤写明入口、角色、输入、操作、数据定位与核验。更新项目 artifacts/test_cases.xlsx。只回传结果和证据，报告由平台在整个阶段对账完成后生成。不要生成或刷新 report.html、调用 finalize-execution，或改写执行清单、原已核实证据。"""
     if job["kind"] == "stress":
         text += f" 仅按已确认的压测目标和参数 {job['stress']}，每场景在 pytest 调用一次 qa_runtime.stress_test(run_id, case_id, method, path, ...)，按验收标准断言并保存返回的指标 JSON 到 evidence。"
+    text += "\n" + blocker_gate.EXECUTION_RULE
     if job["execution"].get("instructions"):
         text += "\n本次范围内的补充关注点：" + job["execution"]["instructions"]
     return text
@@ -112,11 +113,44 @@ def publish_report(root, batch, plan, counts, rows, cases, title):
     (batch / "report.html").write_text(html, encoding="utf-8")
 
 
-async def execute_groups(root, batch, plan, todo, kept, instructions, invoke, check, group_size):
+async def attempt_creation(root, batch, plan, definitions_by_code, rows, frozen, invoke, check,
+                           instructions, *, job, log_label):
+    """Force one bounded preparation-and-retry turn for creatable blockers."""
+    if not blocker_gate.preparers(job):
+        return False
+    attempted = blocker_gate.load_attempts(batch)
+    blocked = {}
+    for row in rows:
+        code = row.get("case_id")
+        if (not isinstance(code, str) or code in attempted or code not in definitions_by_code
+                or row.get("status") != "阻塞"
+                or blocker_gate.kind(row.get("reason")) != "creatable"):
+            continue
+        blocked[code] = row
+    if not blocked:
+        return False
+    codes = [code for code in definitions_by_code if code in blocked]
+    blocker_gate.record_attempts(batch, plan, codes, {
+        "log_prefix": log_label,
+        "reasons": {code: str(blocked[code].get("reason") or "")[:1000] for code in codes},
+    })
+    write(root, "selected-cases.json", [definitions_by_code[code] for code in codes])
+    evidence = locked_files(batch, frozen.values())
+    prompt_text = instructions + "\n\n" + blocker_gate.attempt_prompt(job, blocked, codes)
+    await invoke(prompt_text, log_prefix=log_label)
+    check()
+    if (casefiles.read_doc(root, batch / "execution_manifest.json") != plan
+            or locked_files(batch, frozen.values()) != evidence):
+        raise ExecutionBlocked("阻塞数据准备尝试更改了执行清单或已核实的证据，请核对后继续。")
+    return True
+
+
+async def execute_groups(root, batch, plan, todo, kept, instructions, invoke, check, group_size, *, job=None):
     """Keep a verified prefix and merge pytest output before releasing more work."""
     run = plan["run_id"]
     size = group_size or len(todo)
     frozen = {row["case_id"]: row for row in kept}
+    definitions_by_code = {str(row["用例编号"]): row for row in todo}
     for offset in range(0, len(todo), size):
         check()
         group = todo[offset:offset + size]
@@ -144,11 +178,27 @@ async def execute_groups(root, batch, plan, todo, kept, instructions, invoke, ch
         if (actual.keys() != frozen.keys() | expected or len(document.get("cases", [])) != len(actual)
                 or any(actual.get(k) != v for k, v in frozen.items())):
             raise ExecutionBlocked("本组用例缺少有效结果、超出范围或已核验结果被修改，请核对后继续。")
+        blocked_rows = [actual[code] for code in expected if actual[code].get("status") == "阻塞"]
+        if blocked_rows and job is not None:
+            protected = dict(frozen)
+            protected.update({code: actual[code] for code in expected if actual[code].get("status") != "阻塞"})
+            attempted = await attempt_creation(
+                root, batch, plan, definitions_by_code, blocked_rows, protected, invoke, check,
+                instructions, job=job, log_label=f"{run}-data-attempt-{offset // size + 1}",
+            )
+            if attempted:
+                measured = casefiles.scoped_results(root, plan, partial=True, verify_data=False) or {}
+                after = {row["case_id"]: row for row in measured.get("rows", [])}
+                if any(code in after and after[code] != row for code, row in protected.items()):
+                    raise ExecutionBlocked("阻塞数据准备尝试修改了已核实的执行结论。")
+                for code in expected:
+                    if code in after:
+                        actual[code] = after[code]
         frozen = actual
         execution_resume.write_results(batch, plan["project_id"], run, list(actual.values()), {})
 
 
-async def execute_until_complete(root, batch, plan, definitions, instructions, invoke, check, on_pending=None):
+async def execute_until_complete(root, batch, plan, definitions, instructions, invoke, check, on_pending=None, *, job=None):
     """Continue a selected batch when a model exits normally with cases still pending."""
     run = plan["run_id"]
     try:
@@ -159,22 +209,27 @@ async def execute_until_complete(root, batch, plan, definitions, instructions, i
         max_stalls = max(1, min(3, int(os.getenv("CHUANGLIAN_AUTO_CONTINUE_STALLS", "1"))))
     except ValueError:
         max_stalls = 1
+    try:
+        group_size = stage_config._integer("CHUANGLIAN_GROUP_SIZE", 8)
+    except ValueError:
+        group_size = 8
     planned = [row["case_id"] for row in plan["cases"]]
     definitions_by_code = {str(row["用例编号"]): row for row in definitions}
 
     def measured():
         result = casefiles.scoped_results(root, plan, partial=True, verify_data=False) or {}
-        return {
-            row["case_id"]: row for row in result.get("rows", [])
-            if row.get("status") != "待执行"
-        }
+        rows = {}
+        for row in result.get("rows", []):
+            if row.get("status") == "待执行" or blocker_gate.is_excuse(row):
+                continue
+            rows[row["case_id"]] = row
+        return rows
 
     frozen = measured()
     write_results = lambda: execution_resume.write_results(
         batch, plan["project_id"], run, [frozen[code] for code in planned if code in frozen], {}
     )
     write_results()
-    continuations = 0
     stalls = 0
     turn = 0
     stop_reason = ""
@@ -182,48 +237,75 @@ async def execute_until_complete(root, batch, plan, definitions, instructions, i
         pending = [code for code in planned if code not in frozen]
         if not pending:
             break
-        pending_definitions = [definitions_by_code[code] for code in pending if code in definitions_by_code]
-        if len(pending_definitions) != len(pending):
+        if any(code not in definitions_by_code for code in pending):
             stop_reason = "执行清单缺少部分用例定义，无法自动续跑。"
             break
-        write(root, "selected-cases.json", pending_definitions)
         if on_pending:
             on_pending(pending)
         check()
-        evidence = locked_files(batch, frozen.values())
-        nodes = {row["pytest_nodeid"] for row in frozen.values() if row.get("pytest_nodeid")}
-        if turn == 0:
-            prompt_text = instructions
-            log_prefix, phase_label = None, None
-        else:
-            prompt_text = instructions + f"""
-
-平台检测到上一轮正常结束后仍有 {len(pending)} 条用例待执行，现自动发起第 {turn} 轮续跑。
-重新读取 selected-cases.json，它只包含本轮剩余编号。保留 execution_result.json 和证据中已经通过、未通过、阻塞的结论，不重复操作这些用例。
-仅对本轮清单中的编号实际执行并逐条回传；有进展后可以正常结束本轮，平台会继续下发仍未完成的编号。不要为了结束回合而把尚未实际执行的用例标为通过或阻塞。
-"""
-            log_prefix = f"auto-continue-{turn}"
-            phase_label = f"测试执行自动续跑 #{turn}"
-        with tempfile.TemporaryDirectory() as archive:
-            junit = casefiles.local_file(batch, batch / "junit.xml")
-            if nodes and junit:
-                shutil.copyfile(junit, Path(archive) / "junit.xml")
-            try:
-                await invoke(prompt_text, log_prefix=log_prefix, phase_label=phase_label)
-            finally:
-                if nodes and junit and casefiles.local_file(batch, batch / "junit.xml"):
-                    execution_resume.merge_junit(Path(archive), batch, nodes)
-        check()
-        if casefiles.read_doc(root, batch / "execution_manifest.json") != plan or locked_files(batch, frozen.values()) != evidence:
-            raise ExecutionBlocked("自动续跑更改了原执行清单或已核实证据，请核对后继续。")
-        actual = measured()
-        if any(code in actual and actual[code] != row for code, row in frozen.items()):
-            raise ExecutionBlocked("自动续跑修改了已登记的执行结论，请核对后继续。")
         before = len(frozen)
-        for code, row in actual.items():
-            if code not in frozen:
-                frozen[code] = row
-        write_results()
+        size = group_size if group_size > 0 else len(pending)
+        for offset in range(0, len(pending), size):
+            chunk = pending[offset:offset + size]
+            chunk_index = offset // size
+            write(root, "selected-cases.json", [definitions_by_code[code] for code in chunk])
+            evidence = locked_files(batch, frozen.values())
+            nodes = {row["pytest_nodeid"] for row in frozen.values() if row.get("pytest_nodeid")}
+            if turn == 0 and chunk_index == 0:
+                prompt_text = instructions
+                log_prefix, phase_label = None, None
+            elif turn == 0:
+                prompt_text = instructions + f"""
+
+平台按小组下发执行清单，本组仅处理 selected-cases.json 中的 {len(chunk)} 条用例，此前各组已完成结果保留在 execution_result.json。实际执行本组每条用例；需要数据先查已有合格记录，缺少时按本单辅助后台实际创建并回查，不得以范围大、时间有限为由跳过。逐条回传结果后结束本组。
+"""
+                log_prefix, phase_label = f"{run}-group-{chunk_index + 1}", None
+            else:
+                prompt_text = instructions + f"""
+
+平台检测到上一轮正常结束后仍有 {len(pending)} 条用例待执行，现自动发起第 {turn} 轮续跑（本组 {len(chunk)} 条）。
+重新读取 selected-cases.json，它只包含本轮本组剩余编号。保留 execution_result.json 和证据中已经通过、未通过、阻塞的结论，不重复操作这些用例。
+仅对本组清单中的编号实际执行并逐条回传；有进展后可以正常结束本组，平台会继续下发仍未完成的编号。不要为了结束回合而把尚未实际执行的用例标为通过或以时间、范围为由标为阻塞。
+"""
+                log_prefix = f"auto-continue-{turn}" + (f"-{chunk_index + 1}" if chunk_index else "")
+                phase_label = f"测试执行自动续跑 #{turn}"
+            with tempfile.TemporaryDirectory() as archive:
+                junit = casefiles.local_file(batch, batch / "junit.xml")
+                if nodes and junit:
+                    shutil.copyfile(junit, Path(archive) / "junit.xml")
+                try:
+                    await invoke(prompt_text, log_prefix=log_prefix, phase_label=phase_label)
+                finally:
+                    if nodes and junit and casefiles.local_file(batch, batch / "junit.xml"):
+                        execution_resume.merge_junit(Path(archive), batch, nodes)
+            check()
+            if (casefiles.read_doc(root, batch / "execution_manifest.json") != plan
+                    or locked_files(batch, frozen.values()) != evidence):
+                raise ExecutionBlocked("自动续跑更改了原执行清单或已核实证据，请核对后继续。")
+            actual = measured()
+            if any(code in actual and actual[code] != row for code, row in frozen.items()):
+                raise ExecutionBlocked("自动续跑修改了已登记的执行结论，请核对后继续。")
+            for code, row in actual.items():
+                if code in chunk and row.get("status") != "阻塞":
+                    frozen[code] = row
+            blocked_rows = [
+                actual[code] for code in chunk
+                if code in actual and actual[code].get("status") == "阻塞"
+            ]
+            if blocked_rows and job is not None:
+                attempted = await attempt_creation(
+                    root, batch, plan, definitions_by_code, blocked_rows, frozen, invoke, check,
+                    instructions, job=job,
+                    log_label=f"{log_prefix or run}-data-attempt-{chunk_index + 1}",
+                )
+                if attempted:
+                    actual = measured()
+                    if any(code in actual and actual[code] != row for code, row in frozen.items()):
+                        raise ExecutionBlocked("阻塞数据准备尝试修改了已登记的执行结论。")
+            for code, row in actual.items():
+                if code not in frozen:
+                    frozen[code] = row
+            write_results()
         progress = len(frozen) - before
         stalls = 0 if progress else stalls + 1
         turn += 1
@@ -322,7 +404,7 @@ async def execute(root, job, definitions, instructions, invoke, stage, previous,
                 suffix += "已就绪的记录已冻结。若临执行时初始状态失效，将该条登记为阻塞并说明变化。"
             if manual:
                 suffix += "冒烟阶段已人工验收，保持原始实测状态。"
-            size = stage_config._integer("CHUANGLIAN_GROUP_SIZE", 10) if grouped else 0
+            size = stage_config._integer("CHUANGLIAN_GROUP_SIZE", 8) if grouped else 0
             scripted = {row["case_id"] for row in plan["cases"] if row.get("approved_script")}
             if scripted & {row["用例编号"] for row in todo}:
                 completed = list(kept)
@@ -332,13 +414,13 @@ async def execute(root, job, definitions, instructions, invoke, stage, previous,
                     if is_scripted:
                         await case_scripts.execute(root, batch, job, plan, segment, completed, prepared, uncertain, check, redact)
                     else:
-                        await execute_groups(root, batch, plan, segment, completed, instructions + suffix, invoke, check, size)
+                        await execute_groups(root, batch, plan, segment, completed, instructions + suffix, invoke, check, size, job=job)
                     measured = casefiles.scoped_results(root, plan, partial=True, verify_data=False)
                     if not measured:
                         raise ExecutionBlocked("本组执行缺少可核验的结果")
                     completed = measured["rows"]
             elif size and len(todo) > size:
-                await execute_groups(root, batch, plan, todo, kept, instructions + suffix, invoke, check, size)
+                await execute_groups(root, batch, plan, todo, kept, instructions + suffix, invoke, check, size, job=job)
             else:
                 await invoke(instructions + suffix, log_prefix=run)
         check()

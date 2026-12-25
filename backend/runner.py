@@ -14,7 +14,7 @@ from contextlib import ExitStack, closing, suppress
 from dataclasses import replace
 from pathlib import Path
 
-from . import execution_guard, app_server, case_scripts, cli_process, data_budget, data_preparation, feishu_prototype, preparation_browser, runner_session, smoke_design, stage_audit, stage_config, test_data
+from . import blocker_gate, execution_guard, app_server, case_scripts, cli_process, data_budget, data_preparation, feishu_prototype, preparation_browser, runner_session, smoke_design, stage_audit, stage_config, test_data
 from uuid import uuid4
 
 from .store import Store, now
@@ -418,7 +418,7 @@ def prompt(project, job):
 本轮只执行 selected-cases.json 中冻结的用例。{batch}/execution_manifest.json 给出准确编号及执行方式。严格限定为该清单，无需重新设计或运行全量/额外冒烟。用例的前置条件、数据回查和清理要求仍适用。pytest 节点使用 --junitxml={batch}/junit.xml。实际执行每条用例。
 在 {batch}/execution_result.json 按清单原样填写 project_id 和 run_id，cases 数组恰好每个选定编号一条。字段 case_id、status（已通过/未通过/阻塞/待执行）。已通过和未通过须有 actual_result、expected_result、evidence（相对于此批次目录的实际证据文件路径数组；证据文件保存在此批次）。接口还要给出 pytest_nodeid。阻塞或待执行填写 reason。失败时记录相应用例关联的真实缺陷并保留证据；不要把环境阻塞报告为产品缺陷。
 {REPORT_RULE}
-证据文件留在本批目录。结论写入 ticket-note.txt。{extra}"""
+证据文件留在本批目录。结论写入 ticket-note.txt。{blocker_gate.EXECUTION_RULE}{extra}"""
         )
     return (
         inputs
@@ -427,7 +427,7 @@ def prompt(project, job):
 {REPORT_RULE}
 保留需求疑问确认、冒烟优先、数据独立回查等阶段门。缺少权限、测试资料或工具时如实阻塞，不编造实测或证据。
 保留标准 reports/{project}/<run_id>/ 下的执行清单、执行结果及对账 JSON，项目 Excel 保存于 projects/{project}/artifacts/test_cases.xlsx。报告就绪时，随报告交付已有证据。
-完成或遇阻后在根目录 ticket-note.txt 写一句供研发查看的结论或所缺条件，省略凭据与业务记录。{extra}"""
+完成或遇阻后在根目录 ticket-note.txt 写一句供研发查看的结论或所缺条件，省略凭据与业务记录。{blocker_gate.EXECUTION_RULE}{extra}"""
     )
 
 
@@ -1383,7 +1383,7 @@ method_reviews 必须恰好覆盖 requirement_analysis.json 中每条规则使�
             if stage in ("smoke", "regression") and formal_slot.get("stage") == stage:
                 selected = casefiles.read_doc(root, root / "selected-cases.json")
                 if isinstance(selected, list):
-                    group_info = dict(groupSize=stage_config._integer("CHUANGLIAN_GROUP_SIZE", 10) if reuse_enabled else 0,
+                    group_info = dict(groupSize=stage_config._integer("CHUANGLIAN_GROUP_SIZE", 8) if reuse_enabled else 0,
                                       caseCount=len(selected), reused=bool(formal_slot.get("session")))
             if stage == "data_prepare":
                 request = test_data.read_json(root, "qa-data-preparation.json") or {}
@@ -2194,7 +2194,7 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                             instructions += "\n" + inline_instructions
                 if restoring_execution:
                     checkpoints = execution_resume.restore_reports(previous, root, project, job["suite"], manifest, retained,
-                                                                   smoke_retry=smoke_retry, manual_smoke=manual_smoke)
+                                                                   smoke_retry=smoke_retry, manual_smoke=manual_smoke, job=job)
                     if smoke_retry and smoke_retry not in checkpoints:
                         raise requirement_qa.ExecutionBlocked("无法恢复原冒烟执行清单，请开启新批次。")
                     if checkpoints:
@@ -2356,7 +2356,7 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
             elif not direct and not staged_smoke and not managed_run:
                 if manifest and reuse_enabled:
                     formal_slot["stage"] = "smoke" if job["suite"] == "smoke" else "regression"
-                    size = stage_config._integer("CHUANGLIAN_GROUP_SIZE", 10)
+                    size = stage_config._integer("CHUANGLIAN_GROUP_SIZE", 8)
                     remaining_cases = casefiles.read_doc(root, root / "selected-cases.json")
                     if not isinstance(remaining_cases, list):
                         raise requirement_qa.ExecutionBlocked("缺少选定用例清单。")
@@ -2371,7 +2371,7 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
                             if process.returncode:
                                 raise requirement_qa.ExecutionBlocked("选定批次执行异常，请检查已有结果。")
                         await regression_worker.execute_groups(root, batch, manifest, remaining_cases,
-                            prior.get("cases", []), instructions, selected_group, check_execution_stage, size)
+                            prior.get("cases", []), instructions, selected_group, check_execution_stage, size, job=job)
                     elif remaining_cases:
                         await invoke(instructions)
                 elif not (selected_preparation and not todo):
@@ -2389,7 +2389,7 @@ smoke 每项包括 core_function、source_unit_ids、case_ids、business_endpoin
 
                         await regression_worker.execute_until_complete(
                             root, selected_batch, manifest, task["cases"], instructions,
-                            auto_continue_invoke, check_execution_stage, update_remaining,
+                            auto_continue_invoke, check_execution_stage, update_remaining, job=job,
                         )
                     else:
                         await invoke(instructions, review_only=bool(task and task["mode"] == "design"))
